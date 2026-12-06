@@ -1,0 +1,84 @@
+[
+  {
+    "name": "single place with matching center and pin",
+    "shortUrl": "https://maps.app.goo.gl/54wcvADgidVW9ZhW8",
+    "resolvedUrl": "https://www.google.com/maps/place/8+Inch+by+Legend+-+Puchong+Meranti+Jaya/@2.9794905,101.6109883,17z/data=!3m1!4b1!4m6!3m5!1s0x31cdb34499d1569b:0x71447dc321339f58!8m2!3d2.9794905!4d101.6109883!16s%2Fg%2F11ym2v_nw6?entry=tts&g_ep=EgoyMDI2MTIwMi4wIOC7DCoASAFQAw%3D%3D&skid=8fb69229-3dd5-4e14-9510-b64c9ab78c7c",
+    "expected": {
+      "kind": "place",
+      "stops": [
+        {
+          "name": "8 Inch by Legend - Puchong Meranti Jaya",
+          "lat": 2.9794905,
+          "lng": 101.6109883,
+          "placeId": "0x31cdb34499d1569b:0x71447dc321339f58"
+        }
+      ]
+    }
+  },
+  {
+    "name": "single place where @ center differs from !3d!4d pin",
+    "shortUrl": "https://maps.app.goo.gl/3Xr368crsVrXV6E98",
+    "resolvedUrl": "https://www.google.com/maps/place/AEON+Mall+%7C+Taman+Equine+Shopping+Centre/@2.9902336,101.6173388,13.34z/data=!3m1!5s0x31cdb507e1d749b7:0x9990d54f4cfa3ab2!4m6!3m5!1s0x31cdb5a7857c1799:0xfd8f738a1264d596!8m2!3d2.99525!4d101.6751274!16s%2Fg%2F1hc28_pxy?entry=tts&g_ep=EgoyMDI2MTIwMi4wIOC7DCoASAFQAw%3D%3D&skid=bff7a7ab-98fb-4872-ba9b-06f2125dc6f3",
+    "expected": {
+      "kind": "place",
+      "stops": [
+        {
+          "name": "AEON Mall | Taman Equine Shopping Centre",
+          "lat": 2.99525,
+          "lng": 101.6751274,
+          "placeId": "0x31cdb5a7857c1799:0xfd8f738a1264d596"
+        }
+      ]
+    }
+  },
+  {
+    "name": "single place Main Place Mall",
+    "shortUrl": "https://maps.app.goo.gl/51cQwRK2iLuKLH4Z8",
+    "resolvedUrl": "https://www.google.com/maps/place/Main+Place+Mall/@3.0152888,101.5934697,13.34z/data=!3m1!5s0x31cdb32fdea1f6a5:0x6014da2da44ef2ee!4m6!3m5!1s0x31cdb32fdd85d731:0x8d716a8b3eb18476!8m2!3d3.02632!4d101.5811466!16s%2Fg%2F11b6bpx463?entry=tts&g_ep=EgoyMDI2MTIwMi4wIOC7DCoASAFQAw%3D%3D&skid=b2bff6ef-9c03-4118-899c-7ad83351a56a",
+    "expected": {
+      "kind": "place",
+      "stops": [
+        {
+          "name": "Main Place Mall",
+          "lat": 3.02632,
+          "lng": 101.5811466,
+          "placeId": "0x31cdb32fdd85d731:0x8d716a8b3eb18476"
+        }
+      ]
+    }
+  },
+  {
+    "name": "4-stop /dir/ route",
+    "shortUrl": "https://maps.app.goo.gl/Gb9KqdpuSY4L2Tgn8",
+    "resolvedUrl": "https://www.google.com/maps/dir/AEON+Mall+%7C+Taman+Equine+Shopping+Centre,+2,+Jln+Equine,+Pusat+Bandar+Putra+Permai,+43300+Seri+Kembangan,+Selangor/Main+Place+Mall,+Level+2,+Jalan+USJ+21%2F10,+Persiaran+Kewajipan,+UEP,+47630+Subang+Jaya,+Selangor/Multimedia+University+-+MMU+Cyberjaya,+Persiaran+Multimedia,+63100+Cyberjaya,+Selangor/SplashMania+WaterPark,+Jalan+Cove+Sentral+4,+Bandar+Gamuda+Cove,+42700+Banting,+Selangor/@2.9570558,101.5641492,12.47z/data=!3m1!5s0x31cdb32fdea1f6a5:0x6014da2da44ef2ee!4m26!4m25!1m5!1m1!1s0x31cdb5a7857c1799:0xfd8f738a1264d596!2m2!1d101.6751274!2d2.99525!1m5!1m1!1s0x31cdb32fdd85d731:0x8d716a8b3eb18476!2m2!1d101.5811466!2d3.02632!1m5!1m1!1s0x31cdb6e4a9d3b7a1:0xd0f74e8ad10f1129!2m2!1d101.6419004!2d2.9277715!1m5!1m1!1s0x31cdb7057b2f621d:0xa82fe8b07ff5bb59!2m2!1d101.6164166!2d2.8888213!3e0?entry=tts&g_ep=EgoyMDI2MTIwMi4wKgBIAVAD&skid=09428a45-438f-4ad8-962c-25868274eccc",
+    "expected": {
+      "kind": "dir",
+      "stops": [
+        {
+          "name": "AEON Mall | Taman Equine Shopping Centre, 2, Jln Equine, Pusat Bandar Putra Permai, 43300 Seri Kembangan, Selangor",
+          "lat": 2.99525,
+          "lng": 101.6751274,
+          "placeId": "0x31cdb5a7857c1799:0xfd8f738a1264d596"
+        },
+        {
+          "name": "Main Place Mall, Level 2, Jalan USJ 21/10, Persiaran Kewajipan, UEP, 47630 Subang Jaya, Selangor",
+          "lat": 3.02632,
+          "lng": 101.5811466,
+          "placeId": "0x31cdb32fdd85d731:0x8d716a8b3eb18476"
+        },
+        {
+          "name": "Multimedia University - MMU Cyberjaya, Persiaran Multimedia, 63100 Cyberjaya, Selangor",
+          "lat": 2.9277715,
+          "lng": 101.6419004,
+          "placeId": "0x31cdb6e4a9d3b7a1:0xd0f74e8ad10f1129"
+        },
+        {
+          "name": "SplashMania WaterPark, Jalan Cove Sentral 4, Bandar Gamuda Cove, 42700 Banting, Selangor",
+          "lat": 2.8888213,
+          "lng": 101.6164166,
+          "placeId": "0x31cdb7057b2f621d:0xa82fe8b07ff5bb59"
+        }
+      ]
+    }
+  }
+]

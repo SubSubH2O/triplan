@@ -13,19 +13,19 @@ Rules: one task at a time, test first for logic, each task ends with its Verify 
   - Files: `src/shared/types.ts`, `src/shared/operations.ts`, `tests/operations.test.ts`
 
 ## Phase 2: Parser
-- [ ] **T3: Fixtures**
+- [x] **T3: Fixtures**
   - Acceptance: the four SPEC fixtures stored as resolved URL plus expected stops.
   - Verify: files load in a test.
   - Files: `tests/fixtures/links.json`
-- [ ] **T4: LinkParser for place URLs**
+- [x] **T4: LinkParser for place URLs**
   - Acceptance: `!3d!4d` pin, not `@`. Names decoded. Fixtures 1 to 3 pass.
   - Verify: `npm test -- parser`
   - Files: `src/parser/url-patterns.ts`, `src/parser/parse.ts`, `tests/parser.test.ts`
-- [ ] **T5: LinkParser for `/dir/` URLs**
+- [x] **T5: LinkParser for `/dir/` URLs**
   - Acceptance: 4 stops in order with coordinates. Missing block gives a stop with no coordinates.
   - Verify: `npm test -- parser`
   - Files: same as T4
-- [ ] **T6: Extract URL from pasted text**
+- [x] **T6: Extract URL from pasted text**
   - Acceptance: "Name\nhttps://maps.app.goo.gl/x" yields the URL.
   - Verify: unit test.
   - Files: `src/parser/extract-url.ts`, `tests/extract-url.test.ts`
