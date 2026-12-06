@@ -31,7 +31,7 @@ Rules: one task at a time, test first for logic, each task ends with its Verify 
   - Files: `src/parser/extract-url.ts`, `tests/extract-url.test.ts`
 
 ## Phase 3: Resolver
-- [ ] **T7: Safe resolver**
+- [x] **T7: Safe resolver**
   - Acceptance: HTTPS only, exact host allowlist, per-hop validation, private IP block, redirect, size and time caps, blocks `/url?q=`.
   - Verify: tests for each rejection, plus a manual run on the three short links.
   - Files: `src/server/resolver.ts`, `tests/resolver.test.ts`
