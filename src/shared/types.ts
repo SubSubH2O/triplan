@@ -1,0 +1,34 @@
+export interface Stop {
+  id: string;
+  name: string;
+  description: string;
+  note: string;
+  lat: number | null;
+  lng: number | null;
+  approximate: boolean;
+  placeId?: string;
+  deleted?: boolean;
+}
+
+export interface Trip {
+  id: string;
+  seq: number;
+  stops: Stop[];
+}
+
+export interface StopPatch {
+  name?: string;
+  description?: string;
+  lat?: number;
+  lng?: number;
+  approximate?: boolean;
+}
+
+export type Operation =
+  | { type: "addStop"; stop: Stop; afterId?: string | null }
+  | { type: "moveStop"; stopId: string; afterId: string | null }
+  | { type: "updateStop"; stopId: string; patch: StopPatch }
+  | { type: "removeStop"; stopId: string }
+  | { type: "setNote"; stopId: string; note: string }
+  | { type: "replaceTrip"; stops: Stop[] }
+  | { type: "undo"; targetSeq: number };

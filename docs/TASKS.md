@@ -7,7 +7,7 @@ Rules: one task at a time, test first for logic, each task ends with its Verify 
   - Acceptance: TypeScript strict, Vitest, ESLint, `.gitignore`, scripts from SPEC Commands exist.
   - Verify: `npm run typecheck && npm test && npm run lint` pass on an empty test.
   - Files: `package.json`, `tsconfig.json`, `eslint.config.js`, `.gitignore`, `vitest.config.ts`
-- [ ] **T2: Shared types**
+- [x] **T2: Shared types**
   - Acceptance: `Stop`, `Trip`, `Operation` types and a runtime schema for operations.
   - Verify: unit test accepts valid operations and rejects malformed ones.
   - Files: `src/shared/types.ts`, `src/shared/operations.ts`, `tests/operations.test.ts`
