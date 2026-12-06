@@ -3,7 +3,7 @@
 Rules: one task at a time, test first for logic, each task ends with its Verify step passing, commit after each task.
 
 ## Phase 1: Foundation
-- [ ] **T1: Scaffold repo**
+- [x] **T1: Scaffold repo**
   - Acceptance: TypeScript strict, Vitest, ESLint, `.gitignore`, scripts from SPEC Commands exist.
   - Verify: `npm run typecheck && npm test && npm run lint` pass on an empty test.
   - Files: `package.json`, `tsconfig.json`, `eslint.config.js`, `.gitignore`, `vitest.config.ts`
