@@ -86,8 +86,10 @@ Fixtures (resolved 2026-12-07):
 ## Commands
 ```
 Install:   npm install
-Dev:       npm run dev
+Dev:       npm run dev:server   (terminal 1, API and WebSocket on :3000)
+           npm run dev:client   (terminal 2, Vite on :5173, proxies /api and /ws to :3000)
 Build:     npm run build
+Start:     npm start            (one process serves the built client, API and WebSocket)
 Test:      npm test
 Lint:      npm run lint
 Typecheck: npm run typecheck
