@@ -1,0 +1,17 @@
+services:
+  triplan:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      DB_PATH: /data/triplan.db
+      NOMINATIM_USER_AGENT: ${NOMINATIM_USER_AGENT:-Triplan/0.1 (self-hosted)}
+      NOMINATIM_BASE_URL: ${NOMINATIM_BASE_URL:-https://nominatim.openstreetmap.org}
+      OSRM_BASE_URL: ${OSRM_BASE_URL:-https://router.project-osrm.org}
+    volumes:
+      - triplan_data:/data
+    restart: unless-stopped
+
+volumes:
+  triplan_data:

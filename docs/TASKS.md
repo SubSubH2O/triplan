@@ -87,15 +87,15 @@ Rules: one task at a time, test first for logic, each task ends with its Verify 
   - Files: `src/client/export.ts`, `tests/export.test.ts`
 
 ## Phase 9: Ship
-- [ ] **T18: Docker and compose**
+- [x] **T18: Docker and compose**
   - Acceptance: non-root, default data volume, one command starts it.
   - Verify: `docker compose up`, create a trip, restart, trip remains.
   - Files: `Dockerfile`, `docker-compose.yml`, `Caddyfile.example`
-- [ ] **T19: CI and weekly link check**
+- [x] **T19: CI and weekly link check**
   - Acceptance: lint, typecheck, test, build on push. Weekly job re-resolves fixtures, opens one issue.
   - Verify: workflow runs green.
   - Files: `.github/workflows/*`
-- [ ] **T20: README and licence**
+- [x] **T20: README and licence**
   - Acceptance: quickstart, config table (Geocoder, Router, contact email), screenshots, security notes.
   - Verify: a clean clone follows the README successfully.
   - Files: `README.md`, `LICENSE`

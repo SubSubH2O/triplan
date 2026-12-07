@@ -1,0 +1,48 @@
+name: Weekly Link Format Check
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  check-links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - id: verify
+        continue-on-error: true
+        run: |
+          npx tsx -e '
+            import fs from "node:fs";
+            import { resolveMapsUrl } from "./src/server/resolver.ts";
+            import { linkParser } from "./src/parser/parse.ts";
+            const fixtures = JSON.parse(fs.readFileSync("./tests/fixtures/links.json", "utf8"));
+            for (const f of fixtures) {
+              const resolved = await resolveMapsUrl(f.shortUrl);
+              const parsed = linkParser.parse(resolved);
+              if (parsed.stops.length !== f.expected.stops.length) {
+                throw new Error(`Mismatch for ${f.name}: got ${parsed.stops.length} stops`);
+              }
+            }
+          '
+      - if: steps.verify.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OPEN=$(gh issue list --label link-check --state open --json number --jq 'length')
+          if [ "$OPEN" = "0" ]; then
+            gh issue create \
+              --title "Google Maps link format check failed" \
+              --label "link-check" \
+              --body "The weekly link-check workflow failed on \`tests/fixtures/links.json\`. Update \`src/parser/url-patterns.ts\` and re-verify."
+          fi
