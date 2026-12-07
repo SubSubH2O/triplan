@@ -1,0 +1,633 @@
+import "./styles.css";
+import type { GeoResult, RouteResult } from "../providers/types.js";
+import type { Operation, Stop, Trip } from "../shared/types.js";
+import { buildMarkdownPlan, buildPrintableHtml } from "./export.js";
+import { createTripMap, type TripMap } from "./map.js";
+import { connectTripSync, type HistoryEntry, type SyncClient } from "./sync.js";
+
+interface ResolvedStop {
+  name: string;
+  lat: number | null;
+  lng: number | null;
+  placeId?: string;
+}
+
+const appEl = document.getElementById("app") as HTMLElement;
+
+function haversineMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(bLat - aLat);
+  const dLng = toRad(bLng - aLng);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function isDuplicateStop(candidate: Stop, existing: Stop[]): boolean {
+  return existing.some((s) => {
+    if (candidate.placeId && s.placeId && candidate.placeId === s.placeId) return true;
+    if (candidate.lat !== null && candidate.lng !== null && s.lat !== null && s.lng !== null) {
+      return haversineMeters(candidate.lat, candidate.lng, s.lat, s.lng) <= 25;
+    }
+    return false;
+  });
+}
+
+function showChoiceModal(
+  message: string,
+  actions: { label: string; className?: string; value: string }[],
+): Promise<string> {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+    const modal = document.createElement("div");
+    modal.className = "modal";
+    const p = document.createElement("p");
+    p.textContent = message;
+    modal.appendChild(p);
+
+    const row = document.createElement("div");
+    row.className = "modal-actions";
+    for (const act of actions) {
+      const btn = document.createElement("button");
+      btn.textContent = act.label;
+      if (act.className) btn.className = act.className;
+      btn.addEventListener("click", () => {
+        backdrop.remove();
+        resolve(act.value);
+      });
+      row.appendChild(btn);
+    }
+    modal.appendChild(row);
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+  });
+}
+
+function renderHome(): void {
+  appEl.innerHTML = "";
+  const box = document.createElement("div");
+  box.className = "home";
+
+  const title = document.createElement("h1");
+  title.textContent = "Triplan";
+  const desc = document.createElement("p");
+  desc.textContent = "Paste Google Maps links, see pins and a driving route, and share one link to edit together.";
+
+  const btn = document.createElement("button");
+  btn.className = "primary";
+  btn.textContent = "Create a new trip";
+  const errEl = document.createElement("p");
+  errEl.className = "status-msg error";
+
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    errEl.textContent = "";
+    try {
+      const res = await fetch("/api/trips", { method: "POST" });
+      const data = (await res.json()) as { id?: string; error?: string };
+      if (!res.ok || !data.id) {
+        errEl.textContent = data.error ?? "Failed to create trip";
+        btn.disabled = false;
+        return;
+      }
+      history.pushState(null, "", `/t/${data.id}`);
+      renderTrip(data.id);
+    } catch {
+      errEl.textContent = "Network error";
+      btn.disabled = false;
+    }
+  });
+
+  box.append(title, desc, btn, errEl);
+  appEl.appendChild(box);
+}
+
+function renderTrip(tripId: string): void {
+  appEl.innerHTML = "";
+
+  let currentTrip: Trip = { id: tripId, seq: 0, stops: [] };
+  let historyList: HistoryEntry[] = [];
+  let activeStopId: string | null = null;
+  let highlightedStopId: string | null = null;
+  let dragStopId: string | null = null;
+  let routeAbort: AbortController | null = null;
+  let mapApi: TripMap | null = null;
+  let sync: SyncClient | null = null;
+
+  const layout = document.createElement("div");
+  layout.className = "layout";
+
+  const sidebar = document.createElement("aside");
+  sidebar.className = "sidebar";
+
+  // Top bar
+  const topbar = document.createElement("div");
+  topbar.className = "topbar";
+  const topRow1 = document.createElement("div");
+  topRow1.className = "topbar-row";
+  const brand = document.createElement("span");
+  brand.className = "brand";
+  brand.textContent = "Triplan";
+
+  const presenceBadge = document.createElement("span");
+  presenceBadge.className = "badge";
+  presenceBadge.textContent = "1 person here";
+  topRow1.append(brand, presenceBadge);
+
+  const saveHint = document.createElement("div");
+  saveHint.className = "save-hint";
+  saveHint.textContent = "Save this link — anyone with it can view and edit.";
+
+  const topRow2 = document.createElement("div");
+  topRow2.className = "topbar-row";
+
+  const copyBtn = document.createElement("button");
+  copyBtn.textContent = "Copy link";
+  copyBtn.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(location.href);
+    copyBtn.textContent = "Copied!";
+    setTimeout(() => {
+      copyBtn.textContent = "Copy link";
+    }, 1500);
+  });
+
+  const undoBtn = document.createElement("button");
+  undoBtn.textContent = "Undo";
+  undoBtn.disabled = true;
+  undoBtn.addEventListener("click", () => {
+    const latest = historyList[0];
+    if (latest) sync?.sendOp({ type: "undo", targetSeq: latest.seq });
+  });
+
+  const exportBtn = document.createElement("button");
+  exportBtn.textContent = "Export";
+  exportBtn.addEventListener("click", async () => {
+    const choice = await showChoiceModal("Export trip plan", [
+      { label: "Print / Save PDF", className: "primary", value: "print" },
+      { label: "Download Markdown", value: "md" },
+      { label: "Cancel", value: "cancel" },
+    ]);
+    if (choice === "print") {
+      const win = window.open("", "_blank");
+      if (win) {
+        win.document.write(buildPrintableHtml(currentTrip.stops));
+        win.document.close();
+        win.print();
+      }
+    } else if (choice === "md") {
+      const blob = new Blob([buildMarkdownPlan(currentTrip.stops)], { type: "text/markdown" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `triplan-${tripId.slice(0, 8)}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  });
+
+  const deleteTripBtn = document.createElement("button");
+  deleteTripBtn.className = "danger";
+  deleteTripBtn.textContent = "Delete";
+  deleteTripBtn.addEventListener("click", async () => {
+    const choice = await showChoiceModal("Delete this trip permanently for everyone?", [
+      { label: "Delete trip", className: "danger", value: "delete" },
+      { label: "Cancel", value: "cancel" },
+    ]);
+    if (choice !== "delete") return;
+    await fetch(`/api/trips/${encodeURIComponent(tripId)}`, { method: "DELETE" });
+    sync?.close();
+    history.pushState(null, "", "/");
+    renderHome();
+  });
+
+  topRow2.append(copyBtn, undoBtn, exportBtn, deleteTripBtn);
+  topbar.append(topRow1, saveHint, topRow2);
+
+  // Paste box
+  const pasteBox = document.createElement("div");
+  pasteBox.className = "paste-box";
+
+  const pasteRow = document.createElement("div");
+  pasteRow.className = "paste-row";
+  const linkInput = document.createElement("input");
+  linkInput.type = "text";
+  linkInput.placeholder = "Paste Google Maps link (or place name)...";
+  const addBtn = document.createElement("button");
+  addBtn.className = "primary";
+  addBtn.textContent = "Add";
+  pasteRow.append(linkInput, addBtn);
+
+  const statusEl = document.createElement("div");
+  statusEl.className = "status-msg";
+
+  const manualRow = document.createElement("div");
+  manualRow.className = "paste-row";
+  manualRow.style.display = "none";
+  const manualInput = document.createElement("input");
+  manualInput.type = "text";
+  manualInput.placeholder = "Search place name manually...";
+  const manualBtn = document.createElement("button");
+  manualBtn.textContent = "Search";
+  manualRow.append(manualInput, manualBtn);
+
+  pasteBox.append(pasteRow, manualRow, statusEl);
+
+  const routeBar = document.createElement("div");
+  routeBar.className = "route-bar";
+  routeBar.textContent = "Add 2+ stops to see the driving route.";
+
+  const stopListEl = document.createElement("div");
+  stopListEl.className = "stop-list";
+
+  sidebar.append(topbar, pasteBox, routeBar, stopListEl);
+
+  const mapPane = document.createElement("main");
+  mapPane.className = "map-pane";
+  const mapEl = document.createElement("div");
+  mapEl.id = "map";
+  mapPane.appendChild(mapEl);
+
+  layout.append(sidebar, mapPane);
+  appEl.appendChild(layout);
+
+  function setStatus(text: string, isError = false) {
+    statusEl.textContent = text;
+    statusEl.className = isError ? "status-msg error" : "status-msg";
+  }
+
+  async function geocodeName(name: string): Promise<GeoResult | null> {
+    try {
+      const res = await fetch(`/api/geocode?q=${encodeURIComponent(name)}`);
+      if (!res.ok) return null;
+      const data = (await res.json()) as { results?: GeoResult[] };
+      return data.results?.[0] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveAndAdd(rawText: string) {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    addBtn.disabled = true;
+    manualRow.style.display = "none";
+    setStatus("Resolving link...");
+
+    try {
+      const res = await fetch("/api/resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: trimmed }),
+      });
+      const data = (await res.json()) as {
+        kind?: "place" | "dir";
+        stops?: ResolvedStop[];
+        error?: string;
+      };
+
+      if (!res.ok || !data.stops) {
+        setStatus(data.error ?? "Could not read link. Try searching by name below.", true);
+        manualInput.value = trimmed.startsWith("http") ? "" : trimmed;
+        manualRow.style.display = "flex";
+        return;
+      }
+
+      const stopsToAdd: Stop[] = [];
+      for (const raw of data.stops) {
+        let lat = raw.lat;
+        let lng = raw.lng;
+        let approximate = false;
+        if (lat === null || lng === null) {
+          const geo = await geocodeName(raw.name);
+          if (geo) {
+            lat = geo.lat;
+            lng = geo.lng;
+            approximate = true;
+          }
+        }
+        const stop: Stop = {
+          id: crypto.randomUUID(),
+          name: raw.name,
+          description: "",
+          note: "",
+          lat,
+          lng,
+          approximate,
+          ...(raw.placeId ? { placeId: raw.placeId } : {}),
+        };
+        stopsToAdd.push(stop);
+      }
+
+      if (data.kind === "dir" && currentTrip.stops.length > 0) {
+        const action = await showChoiceModal(
+          `This link has ${stopsToAdd.length} stops. Replace the current trip or append to it?`,
+          [
+            { label: "Append", className: "primary", value: "append" },
+            { label: "Replace trip", className: "danger", value: "replace" },
+            { label: "Cancel", value: "cancel" },
+          ],
+        );
+        if (action === "cancel") {
+          setStatus("");
+          return;
+        }
+        if (action === "replace") {
+          sync?.sendOp({ type: "replaceTrip", stops: stopsToAdd });
+          linkInput.value = "";
+          setStatus(`Replaced trip with ${stopsToAdd.length} stops`);
+          return;
+        }
+      }
+
+      let added = 0;
+      for (const stop of stopsToAdd) {
+        if (isDuplicateStop(stop, currentTrip.stops)) {
+          const choice = await showChoiceModal(`"${stop.name}" is already in your trip. Add anyway?`, [
+            { label: "Add anyway", className: "primary", value: "add" },
+            { label: "Skip", value: "skip" },
+          ]);
+          if (choice !== "add") continue;
+        }
+        sync?.sendOp({ type: "addStop", stop });
+        added++;
+      }
+
+      linkInput.value = "";
+      setStatus(added > 0 ? `Added ${added} stop${added > 1 ? "s" : ""}` : "Skipped duplicate");
+    } catch {
+      setStatus("Network error while resolving link", true);
+    } finally {
+      addBtn.disabled = false;
+    }
+  }
+
+  addBtn.addEventListener("click", () => resolveAndAdd(linkInput.value));
+  linkInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") resolveAndAdd(linkInput.value);
+  });
+
+  manualBtn.addEventListener("click", async () => {
+    const q = manualInput.value.trim();
+    if (!q) return;
+    manualBtn.disabled = true;
+    setStatus("Searching...");
+    const geo = await geocodeName(q);
+    manualBtn.disabled = false;
+    if (!geo) {
+      setStatus("No place found for that query", true);
+      return;
+    }
+    sync?.sendOp({
+      type: "addStop",
+      stop: {
+        id: crypto.randomUUID(),
+        name: q,
+        description: geo.name,
+        note: "",
+        lat: geo.lat,
+        lng: geo.lng,
+        approximate: true,
+      },
+    });
+    manualInput.value = "";
+    manualRow.style.display = "none";
+    setStatus("Added approximate pin — drag it if needed");
+  });
+
+  async function refreshRoute(stops: Stop[]) {
+    const routed = stops.filter(
+      (s): s is Stop & { lat: number; lng: number } => s.lat !== null && s.lng !== null,
+    );
+    if (routed.length < 2) {
+      mapApi?.renderRoute([]);
+      routeBar.textContent = "Add 2+ stops with locations to see the driving route.";
+      return;
+    }
+
+    routeAbort?.abort();
+    routeAbort = new AbortController();
+    routeBar.textContent = "Calculating driving route...";
+
+    try {
+      const res = await fetch("/api/route", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stops: routed.map((s) => ({ lat: s.lat, lng: s.lng })) }),
+        signal: routeAbort.signal,
+      });
+      const data = (await res.json()) as RouteResult & { error?: string };
+      if (!res.ok || !data.path) {
+        mapApi?.renderRoute([]);
+        routeBar.textContent = data.error ?? "Could not calculate driving route (pins kept).";
+        return;
+      }
+      mapApi?.renderRoute(data.path);
+      const km = (data.distanceMeters / 1000).toFixed(1);
+      const mins = Math.round(data.durationSeconds / 60);
+      routeBar.textContent = `Driving route: ${km} km · ~${mins} min`;
+    } catch (err) {
+      if ((err as { name?: string }).name === "AbortError") return;
+      mapApi?.renderRoute([]);
+      routeBar.textContent = "Routing service unavailable (pins kept).";
+    }
+  }
+
+  function renderStopList() {
+    stopListEl.innerHTML = "";
+    currentTrip.stops.forEach((stop, idx) => {
+      const card = document.createElement("div");
+      card.className = "stop-card";
+      if (stop.id === activeStopId) card.classList.add("active");
+      if (stop.id === highlightedStopId) card.classList.add("remote-highlight");
+      card.draggable = true;
+
+      card.addEventListener("dragstart", () => {
+        dragStopId = stop.id;
+      });
+      card.addEventListener("dragover", (e) => e.preventDefault());
+      card.addEventListener("drop", (e) => {
+        e.preventDefault();
+        if (!dragStopId || dragStopId === stop.id) return;
+        const fromIdx = currentTrip.stops.findIndex((s) => s.id === dragStopId);
+        const toIdx = idx;
+        const afterId = fromIdx < toIdx ? stop.id : (currentTrip.stops[toIdx - 1]?.id ?? null);
+        sync?.sendOp({ type: "moveStop", stopId: dragStopId, afterId });
+        dragStopId = null;
+      });
+
+      const head = document.createElement("div");
+      head.className = "stop-head";
+
+      const handle = document.createElement("span");
+      handle.className = "drag-handle";
+      handle.textContent = "::";
+      handle.title = "Drag to reorder";
+
+      const num = document.createElement("span");
+      num.className = "stop-num";
+      num.textContent = String(idx + 1);
+
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.value = stop.name;
+      nameInput.addEventListener("change", () => {
+        const nextName = nameInput.value.trim();
+        if (nextName && nextName !== stop.name) {
+          sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { name: nextName } });
+        }
+      });
+
+      head.append(handle, num, nameInput);
+      card.appendChild(head);
+
+      if (stop.approximate) {
+        const approx = document.createElement("div");
+        approx.className = "approx-banner";
+        const approxText = document.createElement("span");
+        approxText.textContent = "Approximate location, please check";
+        const confirmBtn = document.createElement("button");
+        confirmBtn.textContent = "Confirm";
+        confirmBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { approximate: false } });
+        });
+        approx.append(approxText, confirmBtn);
+        card.appendChild(approx);
+      }
+
+      const descInput = document.createElement("input");
+      descInput.type = "text";
+      descInput.placeholder = "Description (optional)";
+      descInput.value = stop.description;
+      descInput.addEventListener("change", () => {
+        if (descInput.value !== stop.description) {
+          sync?.sendOp({
+            type: "updateStop",
+            stopId: stop.id,
+            patch: { description: descInput.value },
+          });
+        }
+      });
+
+      const noteInput = document.createElement("textarea");
+      noteInput.rows = 2;
+      noteInput.placeholder = "Notes, date, time...";
+      noteInput.value = stop.note;
+      noteInput.addEventListener("change", () => {
+        if (noteInput.value !== stop.note) {
+          sync?.sendOp({ type: "setNote", stopId: stop.id, note: noteInput.value });
+        }
+      });
+
+      const actions = document.createElement("div");
+      actions.className = "stop-actions";
+
+      const upBtn = document.createElement("button");
+      upBtn.textContent = "Up";
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const afterId = idx >= 2 ? (currentTrip.stops[idx - 2]?.id ?? null) : null;
+        sync?.sendOp({ type: "moveStop", stopId: stop.id, afterId });
+      });
+
+      const downBtn = document.createElement("button");
+      downBtn.textContent = "Down";
+      downBtn.disabled = idx === currentTrip.stops.length - 1;
+      downBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const next = currentTrip.stops[idx + 1];
+        if (next) sync?.sendOp({ type: "moveStop", stopId: stop.id, afterId: next.id });
+      });
+
+      const focusBtn = document.createElement("button");
+      focusBtn.textContent = "Pin";
+      focusBtn.disabled = stop.lat === null;
+      focusBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        activeStopId = stop.id;
+        mapApi?.focusStop(stop.id);
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "danger";
+      delBtn.textContent = "Remove";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        sync?.sendOp({ type: "removeStop", stopId: stop.id });
+      });
+
+      actions.append(upBtn, downBtn, focusBtn, delBtn);
+      card.append(descInput, noteInput, actions);
+      stopListEl.appendChild(card);
+    });
+  }
+
+  function applyState(trip: Trip, history: HistoryEntry[]) {
+    currentTrip = trip;
+    historyList = history;
+    undoBtn.disabled = historyList.length === 0;
+    renderStopList();
+    mapApi?.renderStops(trip.stops);
+    refreshRoute(trip.stops);
+  }
+
+  function extractTargetStopId(op: Operation): string | null {
+    if ("stopId" in op) return op.stopId;
+    if (op.type === "addStop") return op.stop.id;
+    return null;
+  }
+
+  mapApi = createTripMap(mapEl, {
+    onSelectStop(stopId) {
+      activeStopId = stopId;
+      renderStopList();
+    },
+    onDragPin(stopId, lat, lng) {
+      sync?.sendOp({ type: "updateStop", stopId, patch: { lat, lng, approximate: false } });
+    },
+  });
+
+  sync = connectTripSync(tripId, {
+    onState(trip, history) {
+      applyState(trip, history);
+    },
+    onRemoteOp(trip, history, op, _by, isSelf) {
+      if (!isSelf) {
+        highlightedStopId = extractTargetStopId(op);
+        if (highlightedStopId) {
+          setTimeout(() => {
+            highlightedStopId = null;
+            renderStopList();
+          }, 1500);
+        }
+      }
+      applyState(trip, history);
+    },
+    onPresence(count) {
+      presenceBadge.textContent = count === 1 ? "1 person here" : `${count} people here`;
+    },
+    onStatus(text, isError) {
+      if (isError) {
+        setStatus(text, true);
+      } else if (text === "Reconnecting...") {
+        setStatus(text, false);
+      }
+    },
+  });
+}
+
+function boot(): void {
+  const match = location.pathname.match(/^\/t\/([^/]+)$/);
+  if (match?.[1]) {
+    renderTrip(match[1]);
+  } else {
+    renderHome();
+  }
+}
+
+window.addEventListener("popstate", boot);
+boot();

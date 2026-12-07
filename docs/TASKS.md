@@ -57,31 +57,31 @@ Rules: one task at a time, test first for logic, each task ends with its Verify 
   - Files: `src/providers/*.ts`, `tests/providers.test.ts`
 
 ## Phase 6: Client
-- [ ] **T12: Map and stop list**
+- [x] **T12: Map and stop list**
   - Acceptance: numbered pins, list, click to focus, responsive layout.
   - Verify: manual check at desktop and phone widths.
   - Files: `src/client/*`
-- [ ] **T13: Paste flow**
+- [x] **T13: Paste flow**
   - Acceptance: paste adds stops, Replace or Append prompt, duplicate warning, approximate pin state.
   - Verify: manual run with all four fixtures.
   - Files: `src/client/paste.ts`, `src/client/prompts.ts`
-- [ ] **T14: Drag reorder, edit, delete, history UI**
+- [x] **T14: Drag reorder, edit, delete, history UI**
   - Acceptance: reorder redraws the route, fields editable, undo works.
   - Verify: manual check.
   - Files: `src/client/*`
 
 ## Phase 7: Sync
-- [ ] **T15: WebSocket sync**
+- [x] **T15: WebSocket sync**
   - Acceptance: operations broadcast in order, resync on gap, Origin check, schema validation, connection limits.
   - Verify: test with two clients, then two browser tabs.
   - Files: `src/server/ws.ts`, `src/client/sync.ts`, `tests/ws.test.ts`
-- [ ] **T16: Presence and highlights**
+- [x] **T16: Presence and highlights**
   - Acceptance: "N people here", own edits not highlighted.
   - Verify: two tabs.
   - Files: `src/server/ws.ts`, `src/client/*`
 
 ## Phase 8: Export
-- [ ] **T17: Export plan**
+- [x] **T17: Export plan**
   - Acceptance: print page, Markdown file, route links split at 9 waypoints, all text escaped.
   - Verify: export test with hostile names, manual print preview.
   - Files: `src/client/export.ts`, `tests/export.test.ts`
