@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import { Hono } from "hono";
+import { createProviders, type Geocoder, ProviderError, type Router } from "../providers/index.js";
 import { extractGoogleMapsUrl } from "../parser/extract-url.js";
 import { linkParser } from "../parser/parse.js";
 import { parseOperation } from "../shared/operations.js";
@@ -12,6 +13,8 @@ import { resolveMapsUrl, ResolverError } from "./resolver.js";
 export interface AppConfig {
   db: Database.Database;
   resolveUrl?: (url: string) => Promise<string>;
+  geocoder?: Geocoder;
+  router?: Router;
   createLimiter?: RateLimiter;
   resolveLimiter?: RateLimiter;
   maxTrips?: number;
@@ -38,6 +41,20 @@ function getClientIp(headers: Headers): string {
 export function createApp(cfg: AppConfig): Hono {
   const app = new Hono();
   const resolveUrl = cfg.resolveUrl ?? resolveMapsUrl;
+  const { geocoder, router } =
+    cfg.geocoder && cfg.router
+      ? { geocoder: cfg.geocoder, router: cfg.router }
+      : (() => {
+          const defaults = createProviders({
+            geocoderUserAgent: process.env.NOMINATIM_USER_AGENT ?? "Triplan/0.1 (self-hosted)",
+            ...(process.env.NOMINATIM_BASE_URL ? { geocoderBaseUrl: process.env.NOMINATIM_BASE_URL } : {}),
+            ...(process.env.OSRM_BASE_URL ? { routerBaseUrl: process.env.OSRM_BASE_URL } : {}),
+          });
+          return {
+            geocoder: cfg.geocoder ?? defaults.geocoder,
+            router: cfg.router ?? defaults.router,
+          };
+        })();
   const createLimiter = cfg.createLimiter ?? createRateLimiter({ windowMs: 60_000, max: 20 });
   const resolveLimiter = cfg.resolveLimiter ?? createRateLimiter({ windowMs: 60_000, max: 60 });
 
@@ -140,6 +157,55 @@ export function createApp(cfg: AppConfig): Hono {
     } catch (err) {
       const msg = err instanceof ResolverError || err instanceof Error ? err.message : "Failed to resolve link";
       return c.json({ error: msg }, 400);
+    }
+  });
+
+  app.get("/api/geocode", async (c) => {
+    const q = c.req.query("q")?.trim() ?? "";
+    if (!q || q.length > 300) {
+      return c.json({ error: "Query must be 1 to 300 characters" }, 400);
+    }
+    try {
+      const results = await geocoder.search(q);
+      return c.json({ results });
+    } catch (err) {
+      const msg = err instanceof ProviderError ? err.message : "Geocoding failed";
+      return c.json({ error: msg }, 502);
+    }
+  });
+
+  app.post("/api/route", async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON" }, 400);
+    }
+    const rawStops =
+      typeof body === "object" && body !== null && "stops" in body && Array.isArray(body.stops)
+        ? body.stops
+        : null;
+    if (!rawStops || rawStops.length > 200) {
+      return c.json({ error: "Invalid stops array" }, 400);
+    }
+    const points = rawStops.filter(
+      (s): s is { lat: number; lng: number } =>
+        typeof s === "object" &&
+        s !== null &&
+        typeof (s as { lat?: unknown }).lat === "number" &&
+        typeof (s as { lng?: unknown }).lng === "number" &&
+        Number.isFinite((s as { lat: number }).lat) &&
+        Number.isFinite((s as { lng: number }).lng),
+    );
+    if (points.length !== rawStops.length) {
+      return c.json({ error: "All stops must have valid coordinates" }, 400);
+    }
+    try {
+      const route = await router.route(points);
+      return c.json(route);
+    } catch (err) {
+      const msg = err instanceof ProviderError ? err.message : "Routing failed";
+      return c.json({ error: msg }, 502);
     }
   });
 

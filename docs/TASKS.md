@@ -51,7 +51,7 @@ Rules: one task at a time, test first for logic, each task ends with its Verify 
   - Files: `src/server/app.ts`, `src/server/limits.ts`, `tests/api.test.ts`
 
 ## Phase 5: Providers
-- [ ] **T11: Geocoder and Router interfaces**
+- [x] **T11: Geocoder and Router interfaces**
   - Acceptance: Nominatim (1 request per second queue, cache, User-Agent) and OSRM (overlapping chunks, all-or-nothing).
   - Verify: mocked-network tests.
   - Files: `src/providers/*.ts`, `tests/providers.test.ts`

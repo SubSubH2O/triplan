@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import { nominatim } from "../src/providers/nominatim.js";
+import { chunkStops, osrm } from "../src/providers/osrm.js";
+import { ProviderError } from "../src/providers/types.js";
+
+describe("nominatim", () => {
+  it("sends User-Agent, caches results, and serializes requests", async () => {
+    let calls = 0;
+    let seenUa = "";
+    const geocoder = nominatim({
+      userAgent: "TriplanTest/1.0 (test@example.com)",
+      minIntervalMs: 10,
+      fetchFn: async (_url, init) => {
+        calls++;
+        seenUa = (init?.headers as Record<string, string>)["User-Agent"] ?? "";
+        return new Response(JSON.stringify([{ display_name: "KLCC", lat: "3.15", lon: "101.71" }]), {
+          status: 200,
+        });
+      },
+    });
+
+    const r1 = await geocoder.search("KLCC");
+    const r2 = await geocoder.search("klcc");
+    expect(r1).toEqual([{ name: "KLCC", lat: 3.15, lng: 101.71 }]);
+    expect(r2).toEqual(r1);
+    expect(calls).toBe(1);
+    expect(seenUa).toBe("TriplanTest/1.0 (test@example.com)");
+  });
+
+  it("throws ProviderError on non-200 response", async () => {
+    const geocoder = nominatim({
+      userAgent: "TriplanTest/1.0",
+      minIntervalMs: 0,
+      fetchFn: async () => new Response("rate limited", { status: 429 }),
+    });
+    await expect(geocoder.search("test")).rejects.toThrow(ProviderError);
+  });
+});
+
+describe("osrm", () => {
+  it("chunks long routes with 1-point overlap and merges geometry", async () => {
+    const pts = [
+      { lat: 1, lng: 1 },
+      { lat: 2, lng: 2 },
+      { lat: 3, lng: 3 },
+      { lat: 4, lng: 4 },
+    ];
+    expect(chunkStops(pts, 3)).toEqual([
+      [pts[0], pts[1], pts[2]],
+      [pts[2], pts[3]],
+    ]);
+
+    const router = osrm({
+      maxWaypointsPerChunk: 3,
+      fetchFn: async (url) => {
+        const isFirst = String(url).includes("1,1;2,2;3,3");
+        return new Response(
+          JSON.stringify({
+            code: "Ok",
+            routes: [
+              {
+                distance: 1000,
+                duration: 60,
+                geometry: {
+                  coordinates: isFirst
+                    ? [
+                        [1, 1],
+                        [2, 2],
+                        [3, 3],
+                      ]
+                    : [
+                        [3, 3],
+                        [4, 4],
+                      ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const route = await router.route(pts);
+    expect(route).toEqual({
+      path: [
+        [1, 1],
+        [2, 2],
+        [3, 3],
+        [4, 4],
+      ],
+      distanceMeters: 2000,
+      durationSeconds: 120,
+    });
+  });
+
+  it("fails all-or-nothing if any chunk errors", async () => {
+    let call = 0;
+    const router = osrm({
+      maxWaypointsPerChunk: 2,
+      fetchFn: async () => {
+        call++;
+        if (call === 2) return new Response("error", { status: 503 });
+        return new Response(
+          JSON.stringify({
+            code: "Ok",
+            routes: [{ distance: 100, duration: 10, geometry: { coordinates: [[1, 1], [2, 2]] } }],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    await expect(
+      router.route([
+        { lat: 1, lng: 1 },
+        { lat: 2, lng: 2 },
+        { lat: 3, lng: 3 },
+      ]),
+    ).rejects.toThrow(ProviderError);
+  });
+});
