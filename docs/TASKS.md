@@ -37,15 +37,15 @@ Rules: one task at a time, test first for logic, each task ends with its Verify 
   - Files: `src/server/resolver.ts`, `tests/resolver.test.ts`
 
 ## Phase 4: Server core
-- [ ] **T8: SQLite store**
+- [x] **T8: SQLite store**
   - Acceptance: trips, stops, history tables, WAL mode, `deleted` flag, size caps.
   - Verify: store tests, data survives reopening the database.
   - Files: `src/server/db.ts`, `tests/db.test.ts`
-- [ ] **T9: Operation engine**
+- [x] **T9: Operation engine**
   - Acceptance: add, move (missing anchor goes to end), update, remove (tombstone), replace, undo. Sequence numbers.
   - Verify: ordering and tombstone tests.
   - Files: `src/server/operations.ts`, `tests/operations-engine.test.ts`
-- [ ] **T10: HTTP API and limits**
+- [x] **T10: HTTP API and limits**
   - Acceptance: create trip, load trip, delete trip, resolve endpoint, rate limits, security headers.
   - Verify: integration tests, headers include `Referrer-Policy: no-referrer` and CSP.
   - Files: `src/server/app.ts`, `src/server/limits.ts`, `tests/api.test.ts`

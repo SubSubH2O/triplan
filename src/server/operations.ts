@@ -1,0 +1,430 @@
+import type Database from "better-sqlite3";
+import type { Operation, Stop, StopPatch, Trip } from "../shared/types.js";
+import {
+  getActiveStopRows,
+  getStopRow,
+  getTripRecord,
+  MAX_HISTORY_PER_TRIP,
+  MAX_STOPS_PER_TRIP,
+  MAX_TRIP_BYTES,
+  type StopRow,
+} from "./db.js";
+
+type InverseAction =
+  | { type: "removeStop"; stopId: string }
+  | { type: "restoreStop"; stopId: string; afterId: string | null }
+  | { type: "moveStop"; stopId: string; afterId: string | null }
+  | { type: "updateStop"; stopId: string; patch: StopPatch }
+  | { type: "setNote"; stopId: string; note: string }
+  | { type: "replaceTrip"; stops: Stop[] };
+
+export interface ApplyResult {
+  applied: boolean;
+  seq: number;
+  trip: Trip;
+  op: Operation;
+  reason?: string;
+}
+
+export class OpError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OpError";
+  }
+}
+
+function rowToStop(row: StopRow): Stop {
+  const stop: Stop = {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    note: row.note,
+    lat: row.lat,
+    lng: row.lng,
+    approximate: row.approximate === 1,
+  };
+  if (row.place_id !== null) {
+    stop.placeId = row.place_id;
+  }
+  return stop;
+}
+
+export function getTripState(db: Database.Database, tripId: string): Trip | null {
+  const trip = getTripRecord(db, tripId);
+  if (!trip) return null;
+  const stops = getActiveStopRows(db, tripId).map(rowToStop);
+  return { id: trip.id, seq: trip.seq, stops };
+}
+
+function reindexActiveStops(db: Database.Database, tripId: string, orderedIds: string[]): void {
+  const stmt = db.prepare("UPDATE stops SET position = ? WHERE trip_id = ? AND id = ?");
+  orderedIds.forEach((id, idx) => {
+    stmt.run(idx, tripId, id);
+  });
+}
+
+function insertStopAt(orderedIds: string[], stopId: string, afterId: string | null | undefined): string[] {
+  const filtered = orderedIds.filter((id) => id !== stopId);
+  if (afterId === null) {
+    return [stopId, ...filtered];
+  }
+  if (afterId !== undefined) {
+    const idx = filtered.indexOf(afterId);
+    if (idx !== -1) {
+      return [...filtered.slice(0, idx + 1), stopId, ...filtered.slice(idx + 1)];
+    }
+  }
+  return [...filtered, stopId];
+}
+
+function previousNeighborId(orderedIds: string[], stopId: string): string | null {
+  const idx = orderedIds.indexOf(stopId);
+  if (idx <= 0) return null;
+  return orderedIds[idx - 1] ?? null;
+}
+
+function enforceTripSizeCap(stops: Stop[]): void {
+  const bytes = Buffer.byteLength(JSON.stringify(stops), "utf8");
+  if (bytes > MAX_TRIP_BYTES) {
+    throw new OpError("Trip exceeded 1 MB size limit");
+  }
+}
+
+function recordHistory(
+  db: Database.Database,
+  tripId: string,
+  seq: number,
+  op: Operation,
+  inverse: InverseAction,
+): void {
+  const now = Date.now();
+  db.prepare(
+    "INSERT INTO history (trip_id, seq, op_json, inverse_json, created_at) VALUES (?, ?, ?, ?, ?)",
+  ).run(tripId, seq, JSON.stringify(op), JSON.stringify(inverse), now);
+
+  db.prepare(
+    `DELETE FROM history WHERE trip_id = ? AND seq NOT IN (
+       SELECT seq FROM history WHERE trip_id = ? ORDER BY seq DESC LIMIT ?
+     )`,
+  ).run(tripId, tripId, MAX_HISTORY_PER_TRIP);
+}
+
+function applyInverse(db: Database.Database, tripId: string, inverse: InverseAction): void {
+  const active = getActiveStopRows(db, tripId);
+  const orderedIds = active.map((r) => r.id);
+
+  switch (inverse.type) {
+    case "removeStop": {
+      db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ? AND id = ?").run(tripId, inverse.stopId);
+      break;
+    }
+    case "restoreStop": {
+      const existing = getStopRow(db, tripId, inverse.stopId);
+      if (!existing) throw new OpError("Cannot restore missing stop");
+      if (active.length >= MAX_STOPS_PER_TRIP) throw new OpError("Max stops reached");
+      db.prepare("UPDATE stops SET deleted = 0 WHERE trip_id = ? AND id = ?").run(tripId, inverse.stopId);
+      reindexActiveStops(db, tripId, insertStopAt(orderedIds, inverse.stopId, inverse.afterId));
+      break;
+    }
+    case "moveStop": {
+      const target = getStopRow(db, tripId, inverse.stopId);
+      if (!target || target.deleted === 1) throw new OpError("Stop no longer exists");
+      reindexActiveStops(db, tripId, insertStopAt(orderedIds, inverse.stopId, inverse.afterId));
+      break;
+    }
+    case "updateStop": {
+      const target = getStopRow(db, tripId, inverse.stopId);
+      if (!target || target.deleted === 1) throw new OpError("Stop no longer exists");
+      db.prepare(
+        `UPDATE stops SET
+           name = COALESCE(?, name),
+           description = COALESCE(?, description),
+           lat = COALESCE(?, lat),
+           lng = COALESCE(?, lng),
+           approximate = COALESCE(?, approximate)
+         WHERE trip_id = ? AND id = ?`,
+      ).run(
+        inverse.patch.name ?? null,
+        inverse.patch.description ?? null,
+        inverse.patch.lat ?? null,
+        inverse.patch.lng ?? null,
+        inverse.patch.approximate === undefined ? null : inverse.patch.approximate ? 1 : 0,
+        tripId,
+        inverse.stopId,
+      );
+      break;
+    }
+    case "setNote": {
+      const target = getStopRow(db, tripId, inverse.stopId);
+      if (!target || target.deleted === 1) throw new OpError("Stop no longer exists");
+      db.prepare("UPDATE stops SET note = ? WHERE trip_id = ? AND id = ?").run(
+        inverse.note,
+        tripId,
+        inverse.stopId,
+      );
+      break;
+    }
+    case "replaceTrip": {
+      db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ?").run(tripId);
+      const upsert = db.prepare(
+        `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+         ON CONFLICT(trip_id, id) DO UPDATE SET
+           position = excluded.position,
+           name = excluded.name,
+           description = excluded.description,
+           note = excluded.note,
+           lat = excluded.lat,
+           lng = excluded.lng,
+           approximate = excluded.approximate,
+           place_id = excluded.place_id,
+           deleted = 0`,
+      );
+      inverse.stops.forEach((s, idx) => {
+        upsert.run(
+          tripId,
+          s.id,
+          idx,
+          s.name,
+          s.description,
+          s.note,
+          s.lat,
+          s.lng,
+          s.approximate ? 1 : 0,
+          s.placeId ?? null,
+        );
+      });
+      break;
+    }
+  }
+}
+
+/** Atomically apply an operation to a trip in SQLite and return the updated state + sequence number. */
+export function applyOperation(db: Database.Database, tripId: string, op: Operation): ApplyResult {
+  const tx = db.transaction((): ApplyResult => {
+    const trip = getTripRecord(db, tripId);
+    if (!trip) throw new OpError("Trip not found");
+
+    const activeRows = getActiveStopRows(db, tripId);
+    const activeStops = activeRows.map(rowToStop);
+    const orderedIds = activeRows.map((r) => r.id);
+
+    if (op.type === "undo") {
+      const hist = db
+        .prepare("SELECT inverse_json FROM history WHERE trip_id = ? AND seq = ?")
+        .get(tripId, op.targetSeq) as { inverse_json: string } | undefined;
+
+      if (!hist) {
+        return {
+          applied: false,
+          seq: trip.seq,
+          trip: { id: trip.id, seq: trip.seq, stops: activeStops },
+          op,
+          reason: "History entry not found or expired",
+        };
+      }
+
+      const inverse = JSON.parse(hist.inverse_json) as InverseAction;
+      applyInverse(db, tripId, inverse);
+      const nextSeq = trip.seq + 1;
+      db.prepare("UPDATE trips SET seq = ?, updated_at = ? WHERE id = ?").run(nextSeq, Date.now(), tripId);
+      const nextStops = getActiveStopRows(db, tripId).map(rowToStop);
+      enforceTripSizeCap(nextStops);
+
+      return {
+        applied: true,
+        seq: nextSeq,
+        trip: { id: trip.id, seq: nextSeq, stops: nextStops },
+        op,
+      };
+    }
+
+    let inverse: InverseAction;
+
+    switch (op.type) {
+      case "addStop": {
+        if (activeRows.length >= MAX_STOPS_PER_TRIP) {
+          throw new OpError("Trip reached maximum stop limit");
+        }
+        const existing = getStopRow(db, tripId, op.stop.id);
+        if (existing) {
+          return {
+            applied: false,
+            seq: trip.seq,
+            trip: { id: trip.id, seq: trip.seq, stops: activeStops },
+            op,
+            reason: existing.deleted === 1 ? "Stop was deleted" : "Stop already exists",
+          };
+        }
+
+        const nextOrder = insertStopAt(orderedIds, op.stop.id, op.afterId);
+        db.prepare(
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        ).run(
+          tripId,
+          op.stop.id,
+          nextOrder.indexOf(op.stop.id),
+          op.stop.name,
+          op.stop.description,
+          op.stop.note,
+          op.stop.lat,
+          op.stop.lng,
+          op.stop.approximate ? 1 : 0,
+          op.stop.placeId ?? null,
+        );
+        reindexActiveStops(db, tripId, nextOrder);
+        inverse = { type: "removeStop", stopId: op.stop.id };
+        break;
+      }
+
+      case "moveStop": {
+        const target = getStopRow(db, tripId, op.stopId);
+        if (!target || target.deleted === 1) {
+          return {
+            applied: false,
+            seq: trip.seq,
+            trip: { id: trip.id, seq: trip.seq, stops: activeStops },
+            op,
+            reason: "Stop was deleted or does not exist",
+          };
+        }
+        const prevAfter = previousNeighborId(orderedIds, op.stopId);
+        const nextOrder =
+          op.afterId === op.stopId ? orderedIds : insertStopAt(orderedIds, op.stopId, op.afterId);
+        reindexActiveStops(db, tripId, nextOrder);
+        inverse = { type: "moveStop", stopId: op.stopId, afterId: prevAfter };
+        break;
+      }
+
+      case "updateStop": {
+        const target = getStopRow(db, tripId, op.stopId);
+        if (!target || target.deleted === 1) {
+          return {
+            applied: false,
+            seq: trip.seq,
+            trip: { id: trip.id, seq: trip.seq, stops: activeStops },
+            op,
+            reason: "Stop was deleted or does not exist",
+          };
+        }
+        const oldPatch: StopPatch = {};
+        if (op.patch.name !== undefined) oldPatch.name = target.name;
+        if (op.patch.description !== undefined) oldPatch.description = target.description;
+        if (op.patch.lat !== undefined) oldPatch.lat = target.lat ?? 0;
+        if (op.patch.lng !== undefined) oldPatch.lng = target.lng ?? 0;
+        if (op.patch.approximate !== undefined) oldPatch.approximate = target.approximate === 1;
+
+        db.prepare(
+          `UPDATE stops SET
+             name = COALESCE(?, name),
+             description = COALESCE(?, description),
+             lat = COALESCE(?, lat),
+             lng = COALESCE(?, lng),
+             approximate = COALESCE(?, approximate)
+           WHERE trip_id = ? AND id = ?`,
+        ).run(
+          op.patch.name ?? null,
+          op.patch.description ?? null,
+          op.patch.lat ?? null,
+          op.patch.lng ?? null,
+          op.patch.approximate === undefined ? null : op.patch.approximate ? 1 : 0,
+          tripId,
+          op.stopId,
+        );
+        inverse = { type: "updateStop", stopId: op.stopId, patch: oldPatch };
+        break;
+      }
+
+      case "removeStop": {
+        const target = getStopRow(db, tripId, op.stopId);
+        if (!target || target.deleted === 1) {
+          return {
+            applied: false,
+            seq: trip.seq,
+            trip: { id: trip.id, seq: trip.seq, stops: activeStops },
+            op,
+            reason: "Stop already deleted",
+          };
+        }
+        const prevAfter = previousNeighborId(orderedIds, op.stopId);
+        db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ? AND id = ?").run(tripId, op.stopId);
+        inverse = { type: "restoreStop", stopId: op.stopId, afterId: prevAfter };
+        break;
+      }
+
+      case "setNote": {
+        const target = getStopRow(db, tripId, op.stopId);
+        if (!target || target.deleted === 1) {
+          return {
+            applied: false,
+            seq: trip.seq,
+            trip: { id: trip.id, seq: trip.seq, stops: activeStops },
+            op,
+            reason: "Stop was deleted or does not exist",
+          };
+        }
+        db.prepare("UPDATE stops SET note = ? WHERE trip_id = ? AND id = ?").run(
+          op.note,
+          tripId,
+          op.stopId,
+        );
+        inverse = { type: "setNote", stopId: op.stopId, note: target.note };
+        break;
+      }
+
+      case "replaceTrip": {
+        if (op.stops.length > MAX_STOPS_PER_TRIP) {
+          throw new OpError("Trip reached maximum stop limit");
+        }
+        db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ?").run(tripId);
+        const upsert = db.prepare(
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+           ON CONFLICT(trip_id, id) DO UPDATE SET
+             position = excluded.position,
+             name = excluded.name,
+             description = excluded.description,
+             note = excluded.note,
+             lat = excluded.lat,
+             lng = excluded.lng,
+             approximate = excluded.approximate,
+             place_id = excluded.place_id,
+             deleted = 0`,
+        );
+        op.stops.forEach((s, idx) => {
+          upsert.run(
+            tripId,
+            s.id,
+            idx,
+            s.name,
+            s.description,
+            s.note,
+            s.lat,
+            s.lng,
+            s.approximate ? 1 : 0,
+            s.placeId ?? null,
+          );
+        });
+        inverse = { type: "replaceTrip", stops: activeStops };
+        break;
+      }
+    }
+
+    const nextStops = getActiveStopRows(db, tripId).map(rowToStop);
+    enforceTripSizeCap(nextStops);
+
+    const nextSeq = trip.seq + 1;
+    db.prepare("UPDATE trips SET seq = ?, updated_at = ? WHERE id = ?").run(nextSeq, Date.now(), tripId);
+    recordHistory(db, tripId, nextSeq, op, inverse);
+
+    return {
+      applied: true,
+      seq: nextSeq,
+      trip: { id: trip.id, seq: nextSeq, stops: nextStops },
+      op,
+    };
+  });
+
+  return tx();
+}

@@ -1,0 +1,135 @@
+import Database from "better-sqlite3";
+import fs from "node:fs";
+import path from "node:path";
+
+export const MAX_STOPS_PER_TRIP = 200;
+export const MAX_HISTORY_PER_TRIP = 50;
+export const MAX_TRIP_BYTES = 1_000_000;
+
+export interface StopRow {
+  trip_id: string;
+  id: string;
+  position: number;
+  name: string;
+  description: string;
+  note: string;
+  lat: number | null;
+  lng: number | null;
+  approximate: number;
+  place_id: string | null;
+  deleted: number;
+}
+
+export interface TripRow {
+  id: string;
+  seq: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface HistoryRow {
+  trip_id: string;
+  seq: number;
+  op_json: string;
+  inverse_json: string;
+  created_at: number;
+}
+
+/** Open and initialize the SQLite database in WAL mode. */
+export function openDb(dbPath: string): Database.Database {
+  if (dbPath !== ":memory:") {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+  const db = new Database(dbPath);
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS trips (
+      id TEXT PRIMARY KEY,
+      seq INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS stops (
+      trip_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      note TEXT NOT NULL,
+      lat REAL,
+      lng REAL,
+      approximate INTEGER NOT NULL,
+      place_id TEXT,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (trip_id, id),
+      FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_stops_trip_active
+      ON stops (trip_id, deleted, position);
+
+    CREATE TABLE IF NOT EXISTS history (
+      trip_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      op_json TEXT NOT NULL,
+      inverse_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (trip_id, seq),
+      FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+  `);
+
+  return db;
+}
+
+export function createTripRecord(db: Database.Database, id: string, maxTrips = 50_000): TripRow {
+  const count = (db.prepare("SELECT COUNT(*) AS cnt FROM trips").get() as { cnt: number }).cnt;
+  if (count >= maxTrips) {
+    throw new Error("Global trip storage limit reached");
+  }
+  const now = Date.now();
+  db.prepare("INSERT INTO trips (id, seq, created_at, updated_at) VALUES (?, 0, ?, ?)").run(id, now, now);
+  return { id, seq: 0, created_at: now, updated_at: now };
+}
+
+export function deleteTripRecord(db: Database.Database, id: string): boolean {
+  const info = db.prepare("DELETE FROM trips WHERE id = ?").run(id);
+  return info.changes > 0;
+}
+
+export function getTripRecord(db: Database.Database, id: string): TripRow | null {
+  const row = db.prepare("SELECT id, seq, created_at, updated_at FROM trips WHERE id = ?").get(id) as
+    | TripRow
+    | undefined;
+  return row ?? null;
+}
+
+export function getActiveStopRows(db: Database.Database, tripId: string): StopRow[] {
+  return db
+    .prepare(
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted
+       FROM stops WHERE trip_id = ? AND deleted = 0 ORDER BY position ASC`,
+    )
+    .all(tripId) as StopRow[];
+}
+
+export function getStopRow(db: Database.Database, tripId: string, stopId: string): StopRow | null {
+  const row = db
+    .prepare(
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted
+       FROM stops WHERE trip_id = ? AND id = ?`,
+    )
+    .get(tripId, stopId) as StopRow | undefined;
+  return row ?? null;
+}
+
+export function getHistoryRows(db: Database.Database, tripId: string): HistoryRow[] {
+  return db
+    .prepare(
+      "SELECT trip_id, seq, op_json, inverse_json, created_at FROM history WHERE trip_id = ? ORDER BY seq DESC LIMIT ?",
+    )
+    .all(tripId, MAX_HISTORY_PER_TRIP) as HistoryRow[];
+}
