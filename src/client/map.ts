@@ -1,6 +1,7 @@
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { Stop } from "../shared/types.js";
+import { createMapsLinkElement } from "./maps-link-el.js";
 
 export interface MapCallbacks {
   onSelectStop: (stopId: string) => void;
@@ -76,6 +77,7 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
           hint.textContent = "Approximate location — drag pin to adjust";
           popupEl.appendChild(hint);
         }
+        popupEl.appendChild(createMapsLinkElement(stop, "Open in Google Maps"));
         marker.bindPopup(popupEl);
 
         marker.on("click", () => callbacks.onSelectStop(stop.id));

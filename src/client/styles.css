@@ -301,6 +301,38 @@ textarea {
   display: flex;
   gap: 6px;
   justify-content: flex-end;
+  align-items: center;
+}
+
+.icon-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--accent);
+  background: var(--surface);
+  text-decoration: none;
+  margin-right: auto;
+}
+
+.icon-link:hover {
+  background: var(--accent-soft);
+}
+
+.pin-popup-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--accent);
+  text-decoration: none;
+  margin-top: 2px;
+}
+
+.pin-popup-link:hover {
+  text-decoration: underline;
 }
 
 .map-pane {

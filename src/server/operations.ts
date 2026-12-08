@@ -46,6 +46,9 @@ function rowToStop(row: StopRow): Stop {
   if (row.place_id !== null) {
     stop.placeId = row.place_id;
   }
+  if (row.source_url !== null) {
+    stop.sourceUrl = row.source_url;
+  }
   return stop;
 }
 
@@ -167,8 +170,8 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
     case "replaceTrip": {
       db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ?").run(tripId);
       const upsert = db.prepare(
-        `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
          ON CONFLICT(trip_id, id) DO UPDATE SET
            position = excluded.position,
            name = excluded.name,
@@ -178,6 +181,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
            lng = excluded.lng,
            approximate = excluded.approximate,
            place_id = excluded.place_id,
+           source_url = excluded.source_url,
            deleted = 0`,
       );
       inverse.stops.forEach((s, idx) => {
@@ -192,6 +196,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
           s.lng,
           s.approximate ? 1 : 0,
           s.placeId ?? null,
+          s.sourceUrl ?? null,
         );
       });
       break;
@@ -259,8 +264,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
 
         const nextOrder = insertStopAt(orderedIds, op.stop.id, op.afterId);
         db.prepare(
-          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         ).run(
           tripId,
           op.stop.id,
@@ -272,6 +277,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           op.stop.lng,
           op.stop.approximate ? 1 : 0,
           op.stop.placeId ?? null,
+          op.stop.sourceUrl ?? null,
         );
         reindexActiveStops(db, tripId, nextOrder);
         inverse = { type: "removeStop", stopId: op.stop.id };
@@ -379,8 +385,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         }
         db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ?").run(tripId);
         const upsert = db.prepare(
-          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
            ON CONFLICT(trip_id, id) DO UPDATE SET
              position = excluded.position,
              name = excluded.name,
@@ -390,6 +396,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
              lng = excluded.lng,
              approximate = excluded.approximate,
              place_id = excluded.place_id,
+             source_url = excluded.source_url,
              deleted = 0`,
         );
         op.stops.forEach((s, idx) => {
@@ -404,6 +411,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
             s.lng,
             s.approximate ? 1 : 0,
             s.placeId ?? null,
+            s.sourceUrl ?? null,
           );
         });
         inverse = { type: "replaceTrip", stops: activeStops };

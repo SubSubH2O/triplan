@@ -17,6 +17,7 @@ export interface StopRow {
   lng: number | null;
   approximate: number;
   place_id: string | null;
+  source_url: string | null;
   deleted: number;
 }
 
@@ -63,6 +64,7 @@ export function openDb(dbPath: string): Database.Database {
       lng REAL,
       approximate INTEGER NOT NULL,
       place_id TEXT,
+      source_url TEXT,
       deleted INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (trip_id, id),
       FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
@@ -81,6 +83,11 @@ export function openDb(dbPath: string): Database.Database {
       FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
     );
   `);
+
+  const cols = db.prepare("PRAGMA table_info(stops)").all() as { name: string }[];
+  if (!cols.some((c) => c.name === "source_url")) {
+    db.exec("ALTER TABLE stops ADD COLUMN source_url TEXT");
+  }
 
   return db;
 }
@@ -110,7 +117,7 @@ export function getTripRecord(db: Database.Database, id: string): TripRow | null
 export function getActiveStopRows(db: Database.Database, tripId: string): StopRow[] {
   return db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, deleted
        FROM stops WHERE trip_id = ? AND deleted = 0 ORDER BY position ASC`,
     )
     .all(tripId) as StopRow[];
@@ -119,7 +126,7 @@ export function getActiveStopRows(db: Database.Database, tripId: string): StopRo
 export function getStopRow(db: Database.Database, tripId: string, stopId: string): StopRow | null {
   const row = db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, deleted
        FROM stops WHERE trip_id = ? AND id = ?`,
     )
     .get(tripId, stopId) as StopRow | undefined;

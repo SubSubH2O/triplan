@@ -5,6 +5,7 @@ import type { GeoResult, RouteResult } from "../providers/types.js";
 import type { Operation, Stop, Trip } from "../shared/types.js";
 import { buildMarkdownPlan, buildPrintableHtml } from "./export.js";
 import { createTripMap, type TripMap } from "./map.js";
+import { createMapsLinkElement } from "./maps-link-el.js";
 import { connectTripSync, type HistoryEntry, type SyncClient } from "./sync.js";
 
 interface ResolvedStop {
@@ -404,6 +405,7 @@ function renderTrip(tripId: string): void {
         body: JSON.stringify({ text: trimmed }),
       });
       const data = (await res.json()) as {
+        url?: string;
         kind?: "place" | "dir";
         stops?: ResolvedStop[];
         error?: string;
@@ -429,6 +431,7 @@ function renderTrip(tripId: string): void {
             approximate = true;
           }
         }
+        const sourceUrl = data.kind === "place" ? (extractGoogleMapsUrl(trimmed) ?? data.url) : undefined;
         const stop: Stop = {
           id: crypto.randomUUID(),
           name: raw.name,
@@ -438,6 +441,7 @@ function renderTrip(tripId: string): void {
           lng,
           approximate,
           ...(raw.placeId ? { placeId: raw.placeId } : {}),
+          ...(sourceUrl ? { sourceUrl } : {}),
         };
         stopsToAdd.push(stop);
       }
@@ -671,7 +675,9 @@ function renderTrip(tripId: string): void {
         sync?.sendOp({ type: "removeStop", stopId: stop.id });
       });
 
-      actions.append(upBtn, downBtn, focusBtn, delBtn);
+      const mapsLink = createMapsLinkElement(stop);
+
+      actions.append(mapsLink, upBtn, downBtn, focusBtn, delBtn);
       card.append(descInput, noteInput, actions);
       stopListEl.appendChild(card);
     });

@@ -4,7 +4,26 @@ const MAX_ID_LEN = 64;
 const MAX_NAME_LEN = 300;
 const MAX_DESC_LEN = 2000;
 const MAX_NOTE_LEN = 10000;
+const MAX_URL_LEN = 2048;
 const MAX_REPLACE_STOPS = 200;
+
+const ALLOWED_SOURCE_HOSTS = new Set([
+  "maps.app.goo.gl",
+  "goo.gl",
+  "www.google.com",
+  "google.com",
+  "maps.google.com",
+]);
+
+function isValidGoogleSourceUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_URL_LEN) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && ALLOWED_SOURCE_HOSTS.has(url.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -48,6 +67,11 @@ function parseStop(raw: unknown): Stop | null {
   if (raw.placeId !== undefined) {
     if (!isNonEmptyId(raw.placeId)) return null;
     stop.placeId = raw.placeId;
+  }
+
+  if (raw.sourceUrl !== undefined) {
+    if (!isValidGoogleSourceUrl(raw.sourceUrl)) return null;
+    stop.sourceUrl = raw.sourceUrl;
   }
 
   return stop;

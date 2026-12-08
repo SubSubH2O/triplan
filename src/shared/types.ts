@@ -7,6 +7,7 @@ export interface Stop {
   lng: number | null;
   approximate: boolean;
   placeId?: string;
+  sourceUrl?: string;
   deleted?: boolean;
 }
 
