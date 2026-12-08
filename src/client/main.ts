@@ -1,4 +1,5 @@
 import "./styles.css";
+import { extractGoogleMapsUrl } from "../parser/extract-url.js";
 import type { GeoResult, RouteResult } from "../providers/types.js";
 import type { Operation, Stop, Trip } from "../shared/types.js";
 import { buildMarkdownPlan, buildPrintableHtml } from "./export.js";
@@ -223,6 +224,10 @@ function renderTrip(tripId: string): void {
   const statusEl = document.createElement("div");
   statusEl.className = "status-msg";
 
+  const suggestionsEl = document.createElement("div");
+  suggestionsEl.className = "search-suggestions";
+  suggestionsEl.style.display = "none";
+
   const manualRow = document.createElement("div");
   manualRow.className = "paste-row";
   manualRow.style.display = "none";
@@ -233,7 +238,7 @@ function renderTrip(tripId: string): void {
   manualBtn.textContent = "Search";
   manualRow.append(manualInput, manualBtn);
 
-  pasteBox.append(pasteRow, manualRow, statusEl);
+  pasteBox.append(pasteRow, suggestionsEl, manualRow, statusEl);
 
   const routeBar = document.createElement("div");
   routeBar.className = "route-bar";
@@ -258,22 +263,107 @@ function renderTrip(tripId: string): void {
     statusEl.className = isError ? "status-msg error" : "status-msg";
   }
 
-  async function geocodeName(name: string): Promise<GeoResult | null> {
+  let searchTimer: number | null = null;
+  let searchAbort: AbortController | null = null;
+
+  function hideSuggestions() {
+    suggestionsEl.innerHTML = "";
+    suggestionsEl.style.display = "none";
+  }
+
+  async function searchPlaces(query: string, signal?: AbortSignal): Promise<GeoResult[]> {
     try {
-      const res = await fetch(`/api/geocode?q=${encodeURIComponent(name)}`);
-      if (!res.ok) return null;
+      const res = await fetch(`/api/geocode?q=${encodeURIComponent(query)}`, signal ? { signal } : {});
+      if (!res.ok) return [];
       const data = (await res.json()) as { results?: GeoResult[] };
-      return data.results?.[0] ?? null;
+      return data.results ?? [];
     } catch {
-      return null;
+      return [];
     }
   }
+
+  async function geocodeName(name: string): Promise<GeoResult | null> {
+    const results = await searchPlaces(name);
+    return results[0] ?? null;
+  }
+
+  function addGeoResult(geo: GeoResult, customName?: string) {
+    const shortName = customName ?? (geo.name.split(",")[0]?.trim() || geo.name);
+    const stop: Stop = {
+      id: crypto.randomUUID(),
+      name: shortName,
+      description: geo.name,
+      note: "",
+      lat: geo.lat,
+      lng: geo.lng,
+      approximate: true,
+    };
+    sync?.sendOp({ type: "addStop", stop });
+    linkInput.value = "";
+    hideSuggestions();
+    setStatus("Added approximate pin — drag it if needed");
+  }
+
+  linkInput.addEventListener("input", () => {
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    searchAbort?.abort();
+
+    const q = linkInput.value.trim();
+    if (q.length < 2 || extractGoogleMapsUrl(q)) {
+      hideSuggestions();
+      return;
+    }
+
+    searchTimer = window.setTimeout(async () => {
+      searchAbort = new AbortController();
+      const results = await searchPlaces(q, searchAbort.signal);
+      if (linkInput.value.trim() !== q) return;
+      suggestionsEl.innerHTML = "";
+      if (results.length === 0) {
+        suggestionsEl.style.display = "none";
+        return;
+      }
+      for (const item of results) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "suggestion-item";
+        btn.textContent = item.name;
+        btn.addEventListener("click", () => addGeoResult(item));
+        suggestionsEl.appendChild(btn);
+      }
+      suggestionsEl.style.display = "flex";
+    }, 450);
+  });
 
   async function resolveAndAdd(rawText: string) {
     const trimmed = rawText.trim();
     if (!trimmed) return;
-    addBtn.disabled = true;
+    hideSuggestions();
     manualRow.style.display = "none";
+
+    if (!extractGoogleMapsUrl(trimmed)) {
+      addBtn.disabled = true;
+      setStatus("Searching...");
+      const results = await searchPlaces(trimmed);
+      addBtn.disabled = false;
+      if (results.length === 0) {
+        setStatus("No place found. Try a Google Maps link or another name.", true);
+        return;
+      }
+      for (const item of results) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "suggestion-item";
+        btn.textContent = item.name;
+        btn.addEventListener("click", () => addGeoResult(item));
+        suggestionsEl.appendChild(btn);
+      }
+      suggestionsEl.style.display = "flex";
+      setStatus("Pick a result below to add.");
+      return;
+    }
+
+    addBtn.disabled = true;
     setStatus("Resolving link...");
 
     try {
@@ -440,6 +530,7 @@ function renderTrip(tripId: string): void {
     currentTrip.stops.forEach((stop, idx) => {
       const card = document.createElement("div");
       card.className = "stop-card";
+      card.dataset.stopId = stop.id;
       if (stop.id === activeStopId) card.classList.add("active");
       if (stop.id === highlightedStopId) card.classList.add("remote-highlight");
       card.draggable = true;
@@ -585,6 +676,8 @@ function renderTrip(tripId: string): void {
     onSelectStop(stopId) {
       activeStopId = stopId;
       renderStopList();
+      const card = stopListEl.querySelector(`[data-stop-id="${CSS.escape(stopId)}"]`);
+      card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     },
     onDragPin(stopId, lat, lng) {
       sync?.sendOp({ type: "updateStop", stopId, patch: { lat, lng, approximate: false } });

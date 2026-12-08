@@ -145,6 +145,56 @@ textarea {
   gap: 8px;
 }
 
+.search-suggestions {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.suggestion-item {
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 13px;
+  background: var(--surface);
+}
+
+.suggestion-item:last-child {
+  border-bottom: none;
+}
+
+.suggestion-item:hover {
+  background: var(--accent-soft);
+}
+
+.pin-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 240px;
+}
+
+.pin-popup-desc {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pin-popup-note {
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.pin-popup-approx {
+  font-size: 11px;
+  color: var(--warn);
+}
+
 .status-msg {
   font-size: 13px;
   color: var(--muted);

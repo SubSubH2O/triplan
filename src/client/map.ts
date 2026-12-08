@@ -51,13 +51,28 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
         });
 
         const marker = L.marker(pos, { icon, draggable: true }).addTo(map);
+        marker.bindTooltip(`${idx + 1}. ${stop.name}`, { direction: "top", offset: [0, -14] });
 
         const popupEl = document.createElement("div");
+        popupEl.className = "pin-popup";
         const title = document.createElement("strong");
         title.textContent = `${idx + 1}. ${stop.name}`;
         popupEl.appendChild(title);
+        if (stop.description.trim()) {
+          const desc = document.createElement("div");
+          desc.className = "pin-popup-desc";
+          desc.textContent = stop.description.trim();
+          popupEl.appendChild(desc);
+        }
+        if (stop.note.trim()) {
+          const note = document.createElement("div");
+          note.className = "pin-popup-note";
+          note.textContent = `Note: ${stop.note.trim()}`;
+          popupEl.appendChild(note);
+        }
         if (stop.approximate) {
           const hint = document.createElement("div");
+          hint.className = "pin-popup-approx";
           hint.textContent = "Approximate location — drag pin to adjust";
           popupEl.appendChild(hint);
         }
