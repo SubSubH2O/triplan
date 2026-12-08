@@ -1,14 +1,28 @@
 import type { Stop } from "./types.js";
 
-/** Return the stop's Google Maps place URL (sourceUrl, exact placeId card, or name search). */
+function extractCid(placeId: string | undefined): string | null {
+  if (!placeId) return null;
+  const parts = placeId.split(":");
+  const hex = parts[1];
+  if (!hex || !/^0x[0-9a-fA-F]+$/.test(hex)) return null;
+  try {
+    return BigInt(hex).toString(10);
+  } catch {
+    return null;
+  }
+}
+
+/** Return the stop's Google Maps place URL (sourceUrl, ?cid= detail panel, or full-address search). */
 export function getStopMapsUrl(
-  stop: Pick<Stop, "name" | "lat" | "lng" | "placeId" | "sourceUrl">,
+  stop: Pick<Stop, "name" | "description" | "lat" | "lng" | "placeId" | "sourceUrl">,
 ): string {
   if (stop.sourceUrl) {
     return stop.sourceUrl;
   }
-  if (stop.placeId && stop.lat !== null && stop.lng !== null) {
-    return `https://www.google.com/maps/place/${encodeURIComponent(stop.name)}/@${stop.lat},${stop.lng},17z/data=!3m1!4b1!4m6!3m5!1s${stop.placeId}!8m2!3d${stop.lat}!4d${stop.lng}`;
+  const cid = extractCid(stop.placeId);
+  if (cid) {
+    return `https://www.google.com/maps?cid=${cid}`;
   }
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(stop.name)}`;
+  const query = stop.description.trim() || stop.name;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
 }
