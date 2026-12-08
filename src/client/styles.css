@@ -241,6 +241,17 @@ textarea {
   border-color: #eab308;
 }
 
+.stop-card.sortable-ghost {
+  opacity: 0.45;
+  border: 2px dashed var(--accent);
+  background: var(--accent-soft);
+}
+
+.stop-card.sortable-drag {
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22);
+  border-color: var(--accent);
+}
+
 .stop-head {
   display: flex;
   align-items: center;
@@ -250,8 +261,14 @@ textarea {
 .drag-handle {
   cursor: grab;
   user-select: none;
+  touch-action: none;
   color: var(--muted);
-  padding: 2px 4px;
+  padding: 6px 8px;
+  font-weight: 700;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
 }
 
 .stop-num {

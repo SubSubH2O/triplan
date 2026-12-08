@@ -1,4 +1,5 @@
 import "./styles.css";
+import Sortable from "sortablejs";
 import { extractGoogleMapsUrl } from "../parser/extract-url.js";
 import type { GeoResult, RouteResult } from "../providers/types.js";
 import type { Operation, Stop, Trip } from "../shared/types.js";
@@ -113,7 +114,8 @@ function renderTrip(tripId: string): void {
   let historyList: HistoryEntry[] = [];
   let activeStopId: string | null = null;
   let highlightedStopId: string | null = null;
-  let dragStopId: string | null = null;
+  let isDragging = false;
+  let pendingRender = false;
   let routeAbort: AbortController | null = null;
   let mapApi: TripMap | null = null;
   let sync: SyncClient | null = null;
@@ -246,6 +248,35 @@ function renderTrip(tripId: string): void {
 
   const stopListEl = document.createElement("div");
   stopListEl.className = "stop-list";
+
+  Sortable.create(stopListEl, {
+    animation: 180,
+    handle: ".drag-handle",
+    ghostClass: "sortable-ghost",
+    dragClass: "sortable-drag",
+    onStart() {
+      isDragging = true;
+    },
+    onEnd(evt) {
+      isDragging = false;
+      const oldIdx = evt.oldIndex;
+      const newIdx = evt.newIndex;
+      if (oldIdx !== undefined && newIdx !== undefined && oldIdx !== newIdx) {
+        const orderedIds = Array.from(stopListEl.children)
+          .map((el) => (el as HTMLElement).dataset.stopId)
+          .filter((id): id is string => Boolean(id));
+        const movedId = orderedIds[newIdx];
+        const afterId = newIdx === 0 ? null : (orderedIds[newIdx - 1] ?? null);
+        if (movedId) {
+          sync?.sendOp({ type: "moveStop", stopId: movedId, afterId });
+        }
+      }
+      if (pendingRender) {
+        pendingRender = false;
+        renderStopList();
+      }
+    },
+  });
 
   sidebar.append(topbar, pasteBox, routeBar, stopListEl);
 
@@ -526,6 +557,10 @@ function renderTrip(tripId: string): void {
   }
 
   function renderStopList() {
+    if (isDragging) {
+      pendingRender = true;
+      return;
+    }
     stopListEl.innerHTML = "";
     currentTrip.stops.forEach((stop, idx) => {
       const card = document.createElement("div");
@@ -533,21 +568,6 @@ function renderTrip(tripId: string): void {
       card.dataset.stopId = stop.id;
       if (stop.id === activeStopId) card.classList.add("active");
       if (stop.id === highlightedStopId) card.classList.add("remote-highlight");
-      card.draggable = true;
-
-      card.addEventListener("dragstart", () => {
-        dragStopId = stop.id;
-      });
-      card.addEventListener("dragover", (e) => e.preventDefault());
-      card.addEventListener("drop", (e) => {
-        e.preventDefault();
-        if (!dragStopId || dragStopId === stop.id) return;
-        const fromIdx = currentTrip.stops.findIndex((s) => s.id === dragStopId);
-        const toIdx = idx;
-        const afterId = fromIdx < toIdx ? stop.id : (currentTrip.stops[toIdx - 1]?.id ?? null);
-        sync?.sendOp({ type: "moveStop", stopId: dragStopId, afterId });
-        dragStopId = null;
-      });
 
       const head = document.createElement("div");
       head.className = "stop-head";
