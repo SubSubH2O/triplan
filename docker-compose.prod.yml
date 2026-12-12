@@ -1,0 +1,19 @@
+services:
+  triplan:
+    image: ghcr.io/subsubh2o/triplan:latest
+    container_name: triplan
+    restart: unless-stopped
+    mem_limit: 150m
+    ports:
+      - "127.0.0.1:5000:3000"
+    environment:
+      PORT: 3000
+      DB_PATH: /data/triplan.db
+      NOMINATIM_USER_AGENT: ${NOMINATIM_USER_AGENT:-Triplan/0.1 (self-hosted)}
+      NOMINATIM_BASE_URL: ${NOMINATIM_BASE_URL:-https://nominatim.openstreetmap.org}
+      OSRM_BASE_URL: ${OSRM_BASE_URL:-https://router.project-osrm.org}
+    volumes:
+      - triplan_data:/data
+
+volumes:
+  triplan_data:
