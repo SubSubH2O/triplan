@@ -32,6 +32,7 @@ interface LinkPreviewData {
 const GOOGLE_MAPS_HOSTS = new Set([
   "maps.app.goo.gl",
   "goo.gl",
+  "share.google",
   "www.google.com",
   "google.com",
   "maps.google.com",

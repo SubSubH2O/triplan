@@ -10,6 +10,7 @@ const MAX_REPLACE_STOPS = 200;
 const ALLOWED_SOURCE_HOSTS = new Set([
   "maps.app.goo.gl",
   "goo.gl",
+  "share.google",
   "www.google.com",
   "google.com",
   "maps.google.com",

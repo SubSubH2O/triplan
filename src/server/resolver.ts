@@ -5,12 +5,13 @@ import net from "node:net";
 const ALLOWED_HOSTS = new Set([
   "maps.app.goo.gl",
   "goo.gl",
+  "share.google",
   "www.google.com",
   "google.com",
   "maps.google.com",
 ]);
 
-const SHORTENER_HOSTS = new Set(["maps.app.goo.gl", "goo.gl"]);
+const SHORTENER_HOSTS = new Set(["maps.app.goo.gl", "goo.gl", "share.google"]);
 
 const MAX_REDIRECTS = 5;
 const HOP_TIMEOUT_MS = 5000;
@@ -131,7 +132,10 @@ function defaultRequestHop(url: URL, pinned: LookupAddress): Promise<HopResponse
       {
         method: "GET",
         timeout: HOP_TIMEOUT_MS,
-        headers: { "User-Agent": "Triplan/1.0" },
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+        },
         lookup: (_hostname, opts, cb) => {
           if (opts && (opts as { all?: boolean }).all) {
             (cb as unknown as (err: null, addrs: LookupAddress[]) => void)(null, [pinned]);
@@ -181,7 +185,9 @@ export async function resolveMapsUrl(rawUrl: string, deps: ResolverDeps = {}): P
   let current = validateMapsUrl(rawUrl);
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!SHORTENER_HOSTS.has(current.hostname.toLowerCase())) {
+    const isShortener =
+      SHORTENER_HOSTS.has(current.hostname.toLowerCase()) || current.pathname === "/share.google";
+    if (!isShortener) {
       return current.toString();
     }
     if (hop === MAX_REDIRECTS) {
