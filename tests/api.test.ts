@@ -11,6 +11,7 @@ describe("HTTP API", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
     expect(res.headers.get("Content-Security-Policy")).toContain("default-src 'self'");
+    expect(res.headers.get("Content-Security-Policy")).toContain("https://tile.openstreetmap.org");
     db.close();
   });
 
