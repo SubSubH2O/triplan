@@ -41,6 +41,10 @@ function isFiniteLng(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= -180 && value <= 180;
 }
 
+function isValidDay(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 365;
+}
+
 function parseStop(raw: unknown): Stop | null {
   if (!isRecord(raw)) return null;
   if (!isNonEmptyId(raw.id)) return null;
@@ -74,6 +78,11 @@ function parseStop(raw: unknown): Stop | null {
     stop.sourceUrl = raw.sourceUrl;
   }
 
+  if (raw.day !== undefined) {
+    if (!isValidDay(raw.day)) return null;
+    stop.day = raw.day;
+  }
+
   return stop;
 }
 
@@ -101,6 +110,11 @@ function parseStopPatch(raw: unknown): StopPatch | null {
   if (raw.approximate !== undefined) {
     if (typeof raw.approximate !== "boolean") return null;
     patch.approximate = raw.approximate;
+    keys++;
+  }
+  if (raw.day !== undefined) {
+    if (!isValidDay(raw.day)) return null;
+    patch.day = raw.day;
     keys++;
   }
 
@@ -139,6 +153,13 @@ export function parseOperation(raw: unknown): Operation | null {
       if (!isNonEmptyId(raw.stopId)) return null;
       if (typeof raw.note !== "string" || raw.note.length > MAX_NOTE_LEN) return null;
       return { type: "setNote", stopId: raw.stopId, note: raw.note };
+    }
+    case "addDay": {
+      return { type: "addDay" };
+    }
+    case "deleteDay": {
+      if (!isValidDay(raw.day)) return null;
+      return { type: "deleteDay", day: raw.day };
     }
     case "replaceTrip": {
       if (!Array.isArray(raw.stops) || raw.stops.length > MAX_REPLACE_STOPS) return null;

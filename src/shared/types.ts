@@ -8,12 +8,14 @@ export interface Stop {
   approximate: boolean;
   placeId?: string;
   sourceUrl?: string;
+  day?: number;
   deleted?: boolean;
 }
 
 export interface Trip {
   id: string;
   seq: number;
+  dayCount?: number;
   stops: Stop[];
 }
 
@@ -23,6 +25,7 @@ export interface StopPatch {
   lat?: number;
   lng?: number;
   approximate?: boolean;
+  day?: number;
 }
 
 export type Operation =
@@ -31,5 +34,7 @@ export type Operation =
   | { type: "updateStop"; stopId: string; patch: StopPatch }
   | { type: "removeStop"; stopId: string }
   | { type: "setNote"; stopId: string; note: string }
+  | { type: "addDay" }
+  | { type: "deleteDay"; day: number }
   | { type: "replaceTrip"; stops: Stop[] }
   | { type: "undo"; targetSeq: number };

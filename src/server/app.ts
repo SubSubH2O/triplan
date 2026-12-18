@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import { Hono } from "hono";
-import { createProviders, type Geocoder, ProviderError, type Router } from "../providers/index.js";
+import {
+  createProviders,
+  type Geocoder,
+  type PhotoProvider,
+  ProviderError,
+  type Router,
+} from "../providers/index.js";
 import { extractGoogleMapsUrl } from "../parser/extract-url.js";
 import { linkParser } from "../parser/parse.js";
 import { parseOperation } from "../shared/operations.js";
@@ -15,6 +21,7 @@ export interface AppConfig {
   resolveUrl?: (url: string) => Promise<string>;
   geocoder?: Geocoder;
   router?: Router;
+  photos?: PhotoProvider;
   createLimiter?: RateLimiter;
   resolveLimiter?: RateLimiter;
   maxTrips?: number;
@@ -24,7 +31,7 @@ const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org",
+  "img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://upload.wikimedia.org",
   "connect-src 'self' ws: wss: https://nominatim.openstreetmap.org https://router.project-osrm.org",
   "object-src 'none'",
   "base-uri 'self'",
@@ -41,20 +48,17 @@ function getClientIp(headers: Headers): string {
 export function createApp(cfg: AppConfig): Hono {
   const app = new Hono();
   const resolveUrl = cfg.resolveUrl ?? resolveMapsUrl;
-  const { geocoder, router } =
-    cfg.geocoder && cfg.router
-      ? { geocoder: cfg.geocoder, router: cfg.router }
-      : (() => {
-          const defaults = createProviders({
-            geocoderUserAgent: process.env.NOMINATIM_USER_AGENT ?? "Triplan/0.1 (self-hosted)",
-            ...(process.env.NOMINATIM_BASE_URL ? { geocoderBaseUrl: process.env.NOMINATIM_BASE_URL } : {}),
-            ...(process.env.OSRM_BASE_URL ? { routerBaseUrl: process.env.OSRM_BASE_URL } : {}),
-          });
-          return {
-            geocoder: cfg.geocoder ?? defaults.geocoder,
-            router: cfg.router ?? defaults.router,
-          };
-        })();
+  const defaults =
+    cfg.geocoder && cfg.router && cfg.photos
+      ? null
+      : createProviders({
+          geocoderUserAgent: process.env.NOMINATIM_USER_AGENT ?? "Triplan/0.1 (self-hosted)",
+          ...(process.env.NOMINATIM_BASE_URL ? { geocoderBaseUrl: process.env.NOMINATIM_BASE_URL } : {}),
+          ...(process.env.OSRM_BASE_URL ? { routerBaseUrl: process.env.OSRM_BASE_URL } : {}),
+        });
+  const geocoder = cfg.geocoder ?? (defaults ? defaults.geocoder : (() => { throw new Error("Missing geocoder"); })());
+  const router = cfg.router ?? (defaults ? defaults.router : (() => { throw new Error("Missing router"); })());
+  const photos = cfg.photos ?? (defaults ? defaults.photos : (() => { throw new Error("Missing photos"); })());
   const createLimiter = cfg.createLimiter ?? createRateLimiter({ windowMs: 60_000, max: 20 });
   const resolveLimiter = cfg.resolveLimiter ?? createRateLimiter({ windowMs: 60_000, max: 60 });
 
@@ -172,6 +176,23 @@ export function createApp(cfg: AppConfig): Hono {
       const msg = err instanceof ProviderError ? err.message : "Geocoding failed";
       return c.json({ error: msg }, 502);
     }
+  });
+
+  app.get("/api/photos", async (c) => {
+    const name = c.req.query("name")?.trim() ?? "";
+    if (!name || name.length > 300) {
+      return c.json({ error: "Name must be 1 to 300 characters" }, 400);
+    }
+    const latRaw = c.req.query("lat");
+    const lngRaw = c.req.query("lng");
+    const lat = latRaw !== undefined && latRaw !== "" ? Number(latRaw) : null;
+    const lng = lngRaw !== undefined && lngRaw !== "" ? Number(lngRaw) : null;
+    const result = await photos.getPhotos(
+      name,
+      lat !== null && Number.isFinite(lat) ? lat : null,
+      lng !== null && Number.isFinite(lng) ? lng : null,
+    );
+    return c.json({ photos: result });
   });
 
   app.post("/api/route", async (c) => {

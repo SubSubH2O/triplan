@@ -15,6 +15,11 @@ interface ResolvedStop {
   placeId?: string;
 }
 
+interface PlacePhoto {
+  url: string;
+  caption?: string;
+}
+
 const appEl = document.getElementById("app") as HTMLElement;
 
 function haversineMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
@@ -111,8 +116,10 @@ function renderHome(): void {
 function renderTrip(tripId: string): void {
   appEl.innerHTML = "";
 
-  let currentTrip: Trip = { id: tripId, seq: 0, stops: [] };
+  let currentTrip: Trip = { id: tripId, seq: 0, dayCount: 1, stops: [] };
   let historyList: HistoryEntry[] = [];
+  let activeDay = 1;
+  let pendingSelectNewDay = false;
   let activeStopId: string | null = null;
   let highlightedStopId: string | null = null;
   let isDragging = false;
@@ -120,12 +127,30 @@ function renderTrip(tripId: string): void {
   let routeAbort: AbortController | null = null;
   let mapApi: TripMap | null = null;
   let sync: SyncClient | null = null;
+  const photoCache = new Map<string, PlacePhoto[]>();
+  const photoInflight = new Set<string>();
+
+  function getDayCount(): number {
+    return Math.max(1, currentTrip.dayCount ?? 1);
+  }
+
+  function getDayStops(day = activeDay): Stop[] {
+    return currentTrip.stops.filter((s) => (s.day ?? 1) === day);
+  }
 
   const layout = document.createElement("div");
   layout.className = "layout";
 
   const sidebar = document.createElement("aside");
-  sidebar.className = "sidebar";
+  sidebar.className = "sidebar sheet-expanded";
+
+  const sheetHandle = document.createElement("div");
+  sheetHandle.className = "sheet-handle";
+  sheetHandle.title = "Drag or tap to resize";
+  const sheetPill = document.createElement("span");
+  sheetPill.className = "sheet-handle-pill";
+  sheetHandle.appendChild(sheetPill);
+  sidebar.appendChild(sheetHandle);
 
   // Top bar
   const topbar = document.createElement("div");
@@ -243,6 +268,9 @@ function renderTrip(tripId: string): void {
 
   pasteBox.append(pasteRow, suggestionsEl, manualRow, statusEl);
 
+  const dayBar = document.createElement("div");
+  dayBar.className = "day-bar";
+
   const routeBar = document.createElement("div");
   routeBar.className = "route-bar";
   routeBar.textContent = "Add 2+ stops to see the driving route.";
@@ -267,7 +295,17 @@ function renderTrip(tripId: string): void {
           .map((el) => (el as HTMLElement).dataset.stopId)
           .filter((id): id is string => Boolean(id));
         const movedId = orderedIds[newIdx];
-        const afterId = newIdx === 0 ? null : (orderedIds[newIdx - 1] ?? null);
+        let afterId: string | null = null;
+        if (newIdx > 0) {
+          afterId = orderedIds[newIdx - 1] ?? null;
+        } else {
+          const dayStops = getDayStops();
+          const firstDayStop = dayStops.find((s) => s.id !== movedId);
+          if (firstDayStop) {
+            const globalIdx = currentTrip.stops.findIndex((s) => s.id === firstDayStop.id);
+            afterId = globalIdx > 0 ? (currentTrip.stops[globalIdx - 1]?.id ?? null) : null;
+          }
+        }
         if (movedId) {
           sync?.sendOp({ type: "moveStop", stopId: movedId, afterId });
         }
@@ -279,7 +317,7 @@ function renderTrip(tripId: string): void {
     },
   });
 
-  sidebar.append(topbar, pasteBox, routeBar, stopListEl);
+  sidebar.append(topbar, pasteBox, dayBar, routeBar, stopListEl);
 
   const mapPane = document.createElement("main");
   mapPane.className = "map-pane";
@@ -287,7 +325,38 @@ function renderTrip(tripId: string): void {
   mapEl.id = "map";
   mapPane.appendChild(mapEl);
 
-  layout.append(sidebar, mapPane);
+  const mobileToggleBtn = document.createElement("button");
+  mobileToggleBtn.type = "button";
+  mobileToggleBtn.className = "mobile-view-toggle";
+  mobileToggleBtn.textContent = "Map";
+
+  function setSheetPeek(peek: boolean) {
+    sidebar.classList.toggle("sheet-peek", peek);
+    sidebar.classList.toggle("sheet-expanded", !peek);
+    mobileToggleBtn.textContent = peek ? "Itinerary" : "Map";
+    setTimeout(() => mapApi?.invalidateSize(), 260);
+  }
+
+  mobileToggleBtn.addEventListener("click", () => {
+    setSheetPeek(!sidebar.classList.contains("sheet-peek"));
+  });
+
+  let sheetDragStartY: number | null = null;
+  sheetHandle.addEventListener("pointerdown", (e) => {
+    sheetDragStartY = e.clientY;
+  });
+  sheetHandle.addEventListener("pointerup", (e) => {
+    if (sheetDragStartY === null) return;
+    const dy = e.clientY - sheetDragStartY;
+    sheetDragStartY = null;
+    if (Math.abs(dy) < 12) {
+      setSheetPeek(!sidebar.classList.contains("sheet-peek"));
+    } else {
+      setSheetPeek(dy > 0);
+    }
+  });
+
+  layout.append(sidebar, mapPane, mobileToggleBtn);
   appEl.appendChild(layout);
 
   function setStatus(text: string, isError = false) {
@@ -329,6 +398,7 @@ function renderTrip(tripId: string): void {
       lat: geo.lat,
       lng: geo.lng,
       approximate: true,
+      day: activeDay,
     };
     sync?.sendOp({ type: "addStop", stop });
     linkInput.value = "";
@@ -440,6 +510,7 @@ function renderTrip(tripId: string): void {
           lat,
           lng,
           approximate,
+          day: activeDay,
           ...(raw.placeId ? { placeId: raw.placeId } : {}),
           ...(sourceUrl ? { sourceUrl } : {}),
         };
@@ -515,6 +586,7 @@ function renderTrip(tripId: string): void {
         lat: geo.lat,
         lng: geo.lng,
         approximate: true,
+        day: activeDay,
       },
     });
     manualInput.value = "";
@@ -560,13 +632,144 @@ function renderTrip(tripId: string): void {
     }
   }
 
+  function ensurePhotosLoaded(stop: Stop, container: HTMLElement) {
+    const key = `${stop.name.toLowerCase()}|${stop.lat ?? ""}|${stop.lng ?? ""}`;
+    const renderStrip = (items: PlacePhoto[]) => {
+      container.innerHTML = "";
+      if (items.length === 0) {
+        container.style.display = "none";
+        return;
+      }
+      container.style.display = "flex";
+      for (const item of items.slice(0, 3)) {
+        const img = document.createElement("img");
+        img.src = item.url;
+        img.alt = item.caption ?? stop.name;
+        img.loading = "lazy";
+        img.className = "stop-photo-thumb";
+        container.appendChild(img);
+      }
+    };
+
+    const cached = photoCache.get(key);
+    if (cached) {
+      renderStrip(cached);
+      return;
+    }
+    container.style.display = "none";
+    if (photoInflight.has(key)) return;
+    photoInflight.add(key);
+
+    const params = new URLSearchParams({ name: stop.name });
+    if (stop.lat !== null && stop.lng !== null) {
+      params.set("lat", String(stop.lat));
+      params.set("lng", String(stop.lng));
+    }
+    fetch(`/api/photos?${params.toString()}`)
+      .then((r) => (r.ok ? r.json() : { photos: [] }))
+      .then((data: { photos?: PlacePhoto[] }) => {
+        const list = Array.isArray(data.photos) ? data.photos : [];
+        photoCache.set(key, list);
+        renderStrip(list);
+      })
+      .catch(() => {
+        photoCache.set(key, []);
+      })
+      .finally(() => {
+        photoInflight.delete(key);
+      });
+  }
+
+  function renderDayTabs() {
+    dayBar.innerHTML = "";
+    const dayCount = getDayCount();
+    if (activeDay > dayCount) activeDay = dayCount;
+
+    const tabsWrap = document.createElement("div");
+    tabsWrap.className = "day-tabs";
+
+    for (let d = 1; d <= dayCount; d++) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = d === activeDay ? "day-tab active" : "day-tab";
+      const count = getDayStops(d).length;
+      btn.textContent = count > 0 ? `Day ${d} (${count})` : `Day ${d}`;
+      btn.addEventListener("click", () => {
+        if (activeDay === d) return;
+        activeDay = d;
+        syncDayView();
+      });
+      tabsWrap.appendChild(btn);
+    }
+
+    const addDayBtn = document.createElement("button");
+    addDayBtn.type = "button";
+    addDayBtn.className = "day-tab add-day-btn";
+    addDayBtn.textContent = "+ Day";
+    addDayBtn.addEventListener("click", () => {
+      pendingSelectNewDay = true;
+      sync?.sendOp({ type: "addDay" });
+    });
+    tabsWrap.appendChild(addDayBtn);
+
+    const delDayBtn = document.createElement("button");
+    delDayBtn.type = "button";
+    delDayBtn.className = "day-delete-btn danger";
+    delDayBtn.textContent = `Delete Day ${activeDay}`;
+    delDayBtn.addEventListener("click", async () => {
+      const dayToDelete = activeDay;
+      const count = getDayStops(dayToDelete).length;
+      const first = await showChoiceModal(
+        `Delete Day ${dayToDelete} and all ${count} stop${count === 1 ? "" : "s"} in it?`,
+        [
+          { label: "Continue", className: "danger", value: "yes" },
+          { label: "Cancel", value: "cancel" },
+        ],
+      );
+      if (first !== "yes") return;
+      const second = await showChoiceModal(
+        `Confirm permanently deleting Day ${dayToDelete} and its stops?`,
+        [
+          { label: `Delete Day ${dayToDelete}`, className: "danger", value: "confirm" },
+          { label: "Cancel", value: "cancel" },
+        ],
+      );
+      if (second !== "confirm") return;
+      if (activeDay > 1 && activeDay === getDayCount()) {
+        activeDay -= 1;
+      }
+      sync?.sendOp({ type: "deleteDay", day: dayToDelete });
+    });
+
+    dayBar.append(tabsWrap, delDayBtn);
+  }
+
+  function syncDayView() {
+    renderDayTabs();
+    renderStopList();
+    const stops = getDayStops();
+    mapApi?.renderStops(stops);
+    refreshRoute(stops);
+  }
+
   function renderStopList() {
     if (isDragging) {
       pendingRender = true;
       return;
     }
     stopListEl.innerHTML = "";
-    currentTrip.stops.forEach((stop, idx) => {
+    const dayStops = getDayStops();
+    const dayCount = getDayCount();
+
+    if (dayStops.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-day";
+      empty.textContent = `No stops on Day ${activeDay} yet. Paste a Google Maps link or search above.`;
+      stopListEl.appendChild(empty);
+      return;
+    }
+
+    dayStops.forEach((stop, idx) => {
       const card = document.createElement("div");
       card.className = "stop-card";
       card.dataset.stopId = stop.id;
@@ -595,8 +798,30 @@ function renderTrip(tripId: string): void {
         }
       });
 
-      head.append(handle, num, nameInput);
+      const daySelect = document.createElement("select");
+      daySelect.className = "stop-day-select";
+      daySelect.title = "Move to day";
+      for (let d = 1; d <= dayCount; d++) {
+        const opt = document.createElement("option");
+        opt.value = String(d);
+        opt.textContent = `Day ${d}`;
+        if (d === (stop.day ?? 1)) opt.selected = true;
+        daySelect.appendChild(opt);
+      }
+      daySelect.addEventListener("change", () => {
+        const nextDay = Number(daySelect.value);
+        if (Number.isInteger(nextDay) && nextDay !== (stop.day ?? 1)) {
+          sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { day: nextDay } });
+        }
+      });
+
+      head.append(handle, num, nameInput, daySelect);
       card.appendChild(head);
+
+      const photoStrip = document.createElement("div");
+      photoStrip.className = "stop-photos";
+      card.appendChild(photoStrip);
+      ensurePhotosLoaded(stop, photoStrip);
 
       if (stop.approximate) {
         const approx = document.createElement("div");
@@ -645,16 +870,24 @@ function renderTrip(tripId: string): void {
       upBtn.disabled = idx === 0;
       upBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        const afterId = idx >= 2 ? (currentTrip.stops[idx - 2]?.id ?? null) : null;
+        const prevTwo = idx >= 2 ? dayStops[idx - 2] : undefined;
+        let afterId: string | null = null;
+        if (prevTwo) {
+          afterId = prevTwo.id;
+        } else {
+          const firstInDay = dayStops[0];
+          const globalIdx = firstInDay ? currentTrip.stops.findIndex((s) => s.id === firstInDay.id) : 0;
+          afterId = globalIdx > 0 ? (currentTrip.stops[globalIdx - 1]?.id ?? null) : null;
+        }
         sync?.sendOp({ type: "moveStop", stopId: stop.id, afterId });
       });
 
       const downBtn = document.createElement("button");
       downBtn.textContent = "Down";
-      downBtn.disabled = idx === currentTrip.stops.length - 1;
+      downBtn.disabled = idx === dayStops.length - 1;
       downBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        const next = currentTrip.stops[idx + 1];
+        const next = dayStops[idx + 1];
         if (next) sync?.sendOp({ type: "moveStop", stopId: stop.id, afterId: next.id });
       });
 
@@ -664,6 +897,9 @@ function renderTrip(tripId: string): void {
       focusBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         activeStopId = stop.id;
+        if (window.matchMedia("(max-width: 768px)").matches) {
+          setSheetPeek(true);
+        }
         mapApi?.focusStop(stop.id);
       });
 
@@ -687,9 +923,14 @@ function renderTrip(tripId: string): void {
     currentTrip = trip;
     historyList = history;
     undoBtn.disabled = historyList.length === 0;
-    renderStopList();
-    mapApi?.renderStops(trip.stops);
-    refreshRoute(trip.stops);
+    const dayCount = getDayCount();
+    if (pendingSelectNewDay) {
+      activeDay = dayCount;
+      pendingSelectNewDay = false;
+    } else if (activeDay > dayCount) {
+      activeDay = dayCount;
+    }
+    syncDayView();
   }
 
   function extractTargetStopId(op: Operation): string | null {

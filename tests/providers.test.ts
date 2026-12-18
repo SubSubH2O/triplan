@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { nominatim } from "../src/providers/nominatim.js";
 import { chunkStops, osrm } from "../src/providers/osrm.js";
+import { photon } from "../src/providers/photon.js";
+import { createPhotoProvider } from "../src/providers/photos.js";
 import { ProviderError } from "../src/providers/types.js";
 
 describe("nominatim", () => {
@@ -118,5 +120,58 @@ describe("osrm", () => {
         { lat: 3, lng: 3 },
       ]),
     ).rejects.toThrow(ProviderError);
+  });
+
+  it("parses Photon GeoJSON results", async () => {
+    const geo = photon({
+      userAgent: "TriplanTest/1.0",
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            features: [
+              {
+                geometry: { coordinates: [101.71, 3.15] },
+                properties: { name: "KLCC", city: "Kuala Lumpur", country: "Malaysia" },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+    });
+    const res = await geo.search("klcc");
+    expect(res).toEqual([{ name: "KLCC, Kuala Lumpur, Malaysia", lat: 3.15, lng: 101.71 }]);
+  });
+
+  it("fetches Wikipedia/Commons thumbnails via photo provider", async () => {
+    const photos = createPhotoProvider("TriplanTest/1.0", async (url) => {
+      const u = String(url);
+      if (u.includes("en.wikipedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "1": { title: "Petronas Towers", thumbnail: { source: "https://upload.wikimedia.org/a.jpg" } },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              "2": { title: "File:B.png", imageinfo: [{ thumburl: "https://upload.wikimedia.org/b.png" }] },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    });
+    const list = await photos.getPhotos("Petronas Towers, KL");
+    expect(list).toEqual([
+      { url: "https://upload.wikimedia.org/a.jpg", caption: "Petronas Towers" },
+      { url: "https://upload.wikimedia.org/b.png", caption: "B.png" },
+    ]);
   });
 });

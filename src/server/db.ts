@@ -18,12 +18,14 @@ export interface StopRow {
   approximate: number;
   place_id: string | null;
   source_url: string | null;
+  day: number;
   deleted: number;
 }
 
 export interface TripRow {
   id: string;
   seq: number;
+  day_count: number;
   created_at: number;
   updated_at: number;
 }
@@ -49,6 +51,7 @@ export function openDb(dbPath: string): Database.Database {
     CREATE TABLE IF NOT EXISTS trips (
       id TEXT PRIMARY KEY,
       seq INTEGER NOT NULL DEFAULT 0,
+      day_count INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -65,6 +68,7 @@ export function openDb(dbPath: string): Database.Database {
       approximate INTEGER NOT NULL,
       place_id TEXT,
       source_url TEXT,
+      day INTEGER NOT NULL DEFAULT 1,
       deleted INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (trip_id, id),
       FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
@@ -84,9 +88,17 @@ export function openDb(dbPath: string): Database.Database {
     );
   `);
 
+  const tripCols = db.prepare("PRAGMA table_info(trips)").all() as { name: string }[];
+  if (!tripCols.some((c) => c.name === "day_count")) {
+    db.exec("ALTER TABLE trips ADD COLUMN day_count INTEGER NOT NULL DEFAULT 1");
+  }
+
   const cols = db.prepare("PRAGMA table_info(stops)").all() as { name: string }[];
   if (!cols.some((c) => c.name === "source_url")) {
     db.exec("ALTER TABLE stops ADD COLUMN source_url TEXT");
+  }
+  if (!cols.some((c) => c.name === "day")) {
+    db.exec("ALTER TABLE stops ADD COLUMN day INTEGER NOT NULL DEFAULT 1");
   }
 
   return db;
@@ -98,8 +110,12 @@ export function createTripRecord(db: Database.Database, id: string, maxTrips = 5
     throw new Error("Global trip storage limit reached");
   }
   const now = Date.now();
-  db.prepare("INSERT INTO trips (id, seq, created_at, updated_at) VALUES (?, 0, ?, ?)").run(id, now, now);
-  return { id, seq: 0, created_at: now, updated_at: now };
+  db.prepare("INSERT INTO trips (id, seq, day_count, created_at, updated_at) VALUES (?, 0, 1, ?, ?)").run(
+    id,
+    now,
+    now,
+  );
+  return { id, seq: 0, day_count: 1, created_at: now, updated_at: now };
 }
 
 export function deleteTripRecord(db: Database.Database, id: string): boolean {
@@ -108,7 +124,7 @@ export function deleteTripRecord(db: Database.Database, id: string): boolean {
 }
 
 export function getTripRecord(db: Database.Database, id: string): TripRow | null {
-  const row = db.prepare("SELECT id, seq, created_at, updated_at FROM trips WHERE id = ?").get(id) as
+  const row = db.prepare("SELECT id, seq, day_count, created_at, updated_at FROM trips WHERE id = ?").get(id) as
     | TripRow
     | undefined;
   return row ?? null;
@@ -117,7 +133,7 @@ export function getTripRecord(db: Database.Database, id: string): TripRow | null
 export function getActiveStopRows(db: Database.Database, tripId: string): StopRow[] {
   return db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, deleted
        FROM stops WHERE trip_id = ? AND deleted = 0 ORDER BY position ASC`,
     )
     .all(tripId) as StopRow[];
@@ -126,7 +142,7 @@ export function getActiveStopRows(db: Database.Database, tripId: string): StopRo
 export function getStopRow(db: Database.Database, tripId: string, stopId: string): StopRow | null {
   const row = db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, deleted
        FROM stops WHERE trip_id = ? AND id = ?`,
     )
     .get(tripId, stopId) as StopRow | undefined;

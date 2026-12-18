@@ -12,6 +12,7 @@ export interface TripMap {
   renderStops(stops: Stop[]): void;
   renderRoute(path: [number, number][]): void;
   focusStop(stopId: string): void;
+  invalidateSize(): void;
   destroy(): void;
 }
 
@@ -26,6 +27,50 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
   const markers = new Map<string, L.Marker>();
   let routeLine: L.Polyline | null = null;
   let fittedOnce = false;
+  let currentStops: { id: string; num: number; name: string; lat: number; lng: number; approximate: boolean }[] = [];
+
+  const edgeLayer = document.createElement("div");
+  edgeLayer.className = "map-edge-pins";
+  (container.parentElement ?? container).appendChild(edgeLayer);
+
+  function updateEdgePins() {
+    edgeLayer.innerHTML = "";
+    const size = map.getSize();
+    if (size.x <= 40 || size.y <= 40) return;
+
+    const pad = 22;
+    const cx = size.x / 2;
+    const cy = size.y / 2;
+    const halfW = Math.max(1, cx - pad);
+    const halfH = Math.max(1, cy - pad);
+
+    for (const stop of currentStops) {
+      const pt = map.latLngToContainerPoint([stop.lat, stop.lng]);
+      if (pt.x >= 0 && pt.x <= size.x && pt.y >= 0 && pt.y <= size.y) continue;
+
+      const dx = pt.x - cx;
+      const dy = pt.y - cy;
+      const scale = Math.max(Math.abs(dx) / halfW, Math.abs(dy) / halfH, 1);
+      const ex = cx + dx / scale;
+      const ey = cy + dy / scale;
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = stop.approximate ? "edge-pin approximate" : "edge-pin";
+      btn.textContent = String(stop.num);
+      btn.title = `Off-screen: ${stop.num}. ${stop.name} (click to jump)`;
+      btn.style.left = `${ex}px`;
+      btn.style.top = `${ey}px`;
+      btn.addEventListener("click", () => {
+        map.panTo([stop.lat, stop.lng]);
+        markers.get(stop.id)?.openPopup();
+        callbacks.onSelectStop(stop.id);
+      });
+      edgeLayer.appendChild(btn);
+    }
+  }
+
+  map.on("move zoom resize", updateEdgePins);
 
   return {
     renderStops(stops: Stop[]) {
@@ -33,10 +78,19 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
         marker.remove();
       }
       markers.clear();
+      currentStops = [];
 
       const coords: [number, number][] = [];
       stops.forEach((stop, idx) => {
         if (stop.lat === null || stop.lng === null) return;
+        currentStops.push({
+          id: stop.id,
+          num: idx + 1,
+          name: stop.name,
+          lat: stop.lat,
+          lng: stop.lng,
+          approximate: stop.approximate,
+        });
         const pos: [number, number] = [stop.lat, stop.lng];
         coords.push(pos);
 
@@ -97,6 +151,7 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
           map.fitBounds(L.latLngBounds(coords), { padding: [36, 36] });
         }
       }
+      updateEdgePins();
     },
 
     renderRoute(path: [number, number][]) {
@@ -116,7 +171,13 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
       marker.openPopup();
     },
 
+    invalidateSize() {
+      map.invalidateSize();
+      updateEdgePins();
+    },
+
     destroy() {
+      edgeLayer.remove();
       map.remove();
     },
   };

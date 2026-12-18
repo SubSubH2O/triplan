@@ -81,4 +81,30 @@ describe("operation engine", () => {
     expect(getHistoryRows(db, "t1")).toHaveLength(50);
     db.close();
   });
+
+  it("supports adding days, moving stops between days, deleting a day, and undoing", () => {
+    const db = openDb(":memory:");
+    createTripRecord(db, "t1");
+
+    applyOperation(db, "t1", { type: "addDay" });
+    const d3 = applyOperation(db, "t1", { type: "addDay" });
+    expect(d3.trip.dayCount).toBe(3);
+
+    applyOperation(db, "t1", { type: "addStop", stop: { ...makeStop("s1", "A"), day: 1 } });
+    applyOperation(db, "t1", { type: "addStop", stop: { ...makeStop("s2", "B"), day: 2 } });
+    applyOperation(db, "t1", { type: "addStop", stop: { ...makeStop("s3", "C"), day: 3 } });
+
+    const moved = applyOperation(db, "t1", { type: "updateStop", stopId: "s1", patch: { day: 2 } });
+    expect(moved.trip.stops.find((s) => s.id === "s1")?.day).toBe(2);
+
+    const del = applyOperation(db, "t1", { type: "deleteDay", day: 2 });
+    expect(del.applied).toBe(true);
+    expect(del.trip.dayCount).toBe(2);
+    expect(del.trip.stops.map((s) => ({ id: s.id, day: s.day }))).toEqual([{ id: "s3", day: 2 }]);
+
+    const undone = applyOperation(db, "t1", { type: "undo", targetSeq: del.seq });
+    expect(undone.trip.dayCount).toBe(3);
+    expect(undone.trip.stops.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
+    db.close();
+  });
 });
