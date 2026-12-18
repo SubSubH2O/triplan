@@ -25,6 +25,16 @@ function isValidGoogleSourceUrl(value: unknown): value is string {
   }
 }
 
+function isValidHttpUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_URL_LEN) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -41,8 +51,16 @@ function isFiniteLng(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= -180 && value <= 180;
 }
 
+function isValidStopDay(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= -1 && value <= 365;
+}
+
 function isValidDay(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 365;
+}
+
+function isValidDate(value: unknown): value is string {
+  return typeof value === "string" && (value === "" || /^\d{4}-\d{2}-\d{2}$/.test(value));
 }
 
 function isValidTime(value: unknown): value is string {
@@ -82,8 +100,18 @@ function parseStop(raw: unknown): Stop | null {
     stop.sourceUrl = raw.sourceUrl;
   }
 
+  if (raw.linkUrl !== undefined) {
+    if (!isValidHttpUrl(raw.linkUrl)) return null;
+    stop.linkUrl = raw.linkUrl;
+  }
+
+  if (raw.previewImage !== undefined) {
+    if (!isValidHttpUrl(raw.previewImage)) return null;
+    stop.previewImage = raw.previewImage;
+  }
+
   if (raw.day !== undefined) {
-    if (!isValidDay(raw.day)) return null;
+    if (!isValidStopDay(raw.day)) return null;
     stop.day = raw.day;
   }
 
@@ -122,7 +150,7 @@ function parseStopPatch(raw: unknown): StopPatch | null {
     keys++;
   }
   if (raw.day !== undefined) {
-    if (!isValidDay(raw.day)) return null;
+    if (!isValidStopDay(raw.day)) return null;
     patch.day = raw.day;
     keys++;
   }
@@ -172,6 +200,23 @@ export function parseOperation(raw: unknown): Operation | null {
       if (!isValidDay(raw.day)) return null;
       if (typeof raw.note !== "string" || raw.note.length > MAX_NOTE_LEN) return null;
       return { type: "setDayNote", day: raw.day, note: raw.note };
+    }
+    case "setDayTitle": {
+      if (!isValidDay(raw.day)) return null;
+      if (typeof raw.title !== "string" || raw.title.length > MAX_NAME_LEN) return null;
+      return { type: "setDayTitle", day: raw.day, title: raw.title };
+    }
+    case "setTripMeta": {
+      const hasTitle = raw.title !== undefined;
+      const hasStart = raw.startDate !== undefined;
+      if (!hasTitle && !hasStart) return null;
+      if (hasTitle && (typeof raw.title !== "string" || raw.title.length > MAX_NAME_LEN)) return null;
+      if (hasStart && !isValidDate(raw.startDate)) return null;
+      return {
+        type: "setTripMeta",
+        ...(hasTitle ? { title: raw.title as string } : {}),
+        ...(hasStart ? { startDate: raw.startDate as string } : {}),
+      };
     }
     case "addDay": {
       return { type: "addDay" };

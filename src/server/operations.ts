@@ -3,6 +3,7 @@ import type { Operation, Stop, StopPatch, Trip } from "../shared/types.js";
 import {
   getActiveStopRows,
   getDayNotes,
+  getDayTitles,
   getStopRow,
   getTripRecord,
   MAX_HISTORY_PER_TRIP,
@@ -18,8 +19,16 @@ type InverseAction =
   | { type: "updateStop"; stopId: string; patch: StopPatch }
   | { type: "setNote"; stopId: string; note: string }
   | { type: "setDayNote"; day: number; note: string }
+  | { type: "setDayTitle"; day: number; title: string }
+  | { type: "setTripMeta"; title: string; startDate: string }
   | { type: "setDayCount"; dayCount: number }
-  | { type: "replaceTrip"; stops: Stop[]; dayCount?: number };
+  | {
+      type: "replaceTrip";
+      stops: Stop[];
+      dayCount?: number;
+      dayNotes?: Record<number, string>;
+      dayTitles?: Record<number, string>;
+    };
 
 export interface ApplyResult {
   applied: boolean;
@@ -53,6 +62,12 @@ function rowToStop(row: StopRow): Stop {
   if (row.source_url !== null) {
     stop.sourceUrl = row.source_url;
   }
+  if (row.link_url !== null) {
+    stop.linkUrl = row.link_url;
+  }
+  if (row.preview_image !== null) {
+    stop.previewImage = row.preview_image;
+  }
   if (row.time) {
     stop.time = row.time;
   }
@@ -63,7 +78,16 @@ export function getTripState(db: Database.Database, tripId: string): Trip | null
   const trip = getTripRecord(db, tripId);
   if (!trip) return null;
   const stops = getActiveStopRows(db, tripId).map(rowToStop);
-  return { id: trip.id, seq: trip.seq, dayCount: trip.day_count ?? 1, dayNotes: getDayNotes(db, tripId), stops };
+  return {
+    id: trip.id,
+    seq: trip.seq,
+    ...(trip.title ? { title: trip.title } : {}),
+    ...(trip.start_date ? { startDate: trip.start_date } : {}),
+    dayCount: trip.day_count ?? 1,
+    dayNotes: getDayNotes(db, tripId),
+    dayTitles: getDayTitles(db, tripId),
+    stops,
+  };
 }
 
 function reindexActiveStops(db: Database.Database, tripId: string, orderedIds: string[]): void {
@@ -185,6 +209,21 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
       ).run(tripId, inverse.day, inverse.note);
       break;
     }
+    case "setDayTitle": {
+      db.prepare(
+        `INSERT INTO day_notes (trip_id, day, title) VALUES (?, ?, ?)
+         ON CONFLICT(trip_id, day) DO UPDATE SET title = excluded.title`,
+      ).run(tripId, inverse.day, inverse.title);
+      break;
+    }
+    case "setTripMeta": {
+      db.prepare("UPDATE trips SET title = ?, start_date = ? WHERE id = ?").run(
+        inverse.title,
+        inverse.startDate,
+        tripId,
+      );
+      break;
+    }
     case "setDayCount": {
       db.prepare("UPDATE trips SET day_count = ? WHERE id = ?").run(inverse.dayCount, tripId);
       break;
@@ -194,9 +233,20 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
       if (inverse.dayCount !== undefined) {
         db.prepare("UPDATE trips SET day_count = ? WHERE id = ?").run(inverse.dayCount, tripId);
       }
+      if (inverse.dayNotes !== undefined || inverse.dayTitles !== undefined) {
+        db.prepare("DELETE FROM day_notes WHERE trip_id = ?").run(tripId);
+        const days = new Set<number>([
+          ...Object.keys(inverse.dayNotes ?? {}).map(Number),
+          ...Object.keys(inverse.dayTitles ?? {}).map(Number),
+        ]);
+        const insNote = db.prepare("INSERT INTO day_notes (trip_id, day, note, title) VALUES (?, ?, ?, ?)");
+        for (const d of days) {
+          insNote.run(tripId, d, inverse.dayNotes?.[d] ?? "", inverse.dayTitles?.[d] ?? "");
+        }
+      }
       const upsert = db.prepare(
-        `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
          ON CONFLICT(trip_id, id) DO UPDATE SET
            position = excluded.position,
            name = excluded.name,
@@ -207,7 +257,10 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
            approximate = excluded.approximate,
            place_id = excluded.place_id,
            source_url = excluded.source_url,
+           link_url = excluded.link_url,
+           preview_image = excluded.preview_image,
            day = excluded.day,
+           time = excluded.time,
            deleted = 0`,
       );
       inverse.stops.forEach((s, idx) => {
@@ -223,7 +276,10 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
           s.approximate ? 1 : 0,
           s.placeId ?? null,
           s.sourceUrl ?? null,
+          s.linkUrl ?? null,
+          s.previewImage ?? null,
           s.day ?? 1,
+          s.time ?? "",
         );
       });
       break;
@@ -270,8 +326,11 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         trip: {
           id: trip.id,
           seq: nextSeq,
+          ...(updatedTrip?.title ? { title: updatedTrip.title } : {}),
+          ...(updatedTrip?.start_date ? { startDate: updatedTrip.start_date } : {}),
           dayCount: updatedTrip?.day_count ?? 1,
           dayNotes: getDayNotes(db, tripId),
+          dayTitles: getDayTitles(db, tripId),
           stops: nextStops,
         },
         op,
@@ -302,8 +361,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         }
         const nextOrder = insertStopAt(orderedIds, op.stop.id, op.afterId);
         db.prepare(
-          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, time, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         ).run(
           tripId,
           op.stop.id,
@@ -316,6 +375,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           op.stop.approximate ? 1 : 0,
           op.stop.placeId ?? null,
           op.stop.sourceUrl ?? null,
+          op.stop.linkUrl ?? null,
+          op.stop.previewImage ?? null,
           stopDay,
           op.stop.time ?? "",
         );
@@ -442,6 +503,28 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         break;
       }
 
+      case "setDayTitle": {
+        const prevRow = db
+          .prepare("SELECT title FROM day_notes WHERE trip_id = ? AND day = ?")
+          .get(tripId, op.day) as { title: string } | undefined;
+        db.prepare(
+          `INSERT INTO day_notes (trip_id, day, title) VALUES (?, ?, ?)
+           ON CONFLICT(trip_id, day) DO UPDATE SET title = excluded.title`,
+        ).run(tripId, op.day, op.title);
+        inverse = { type: "setDayTitle", day: op.day, title: prevRow?.title ?? "" };
+        break;
+      }
+
+      case "setTripMeta": {
+        inverse = { type: "setTripMeta", title: trip.title ?? "", startDate: trip.start_date ?? "" };
+        db.prepare("UPDATE trips SET title = COALESCE(?, title), start_date = COALESCE(?, start_date) WHERE id = ?").run(
+          op.title ?? null,
+          op.startDate ?? null,
+          tripId,
+        );
+        break;
+      }
+
       case "addDay": {
         if (trip.day_count >= 365) {
           return {
@@ -469,6 +552,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
             reason: "Day does not exist",
           };
         }
+        const prevDayNotes = getDayNotes(db, tripId);
+        const prevDayTitles = getDayTitles(db, tripId);
         db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ? AND day = ? AND deleted = 0").run(
           tripId,
           op.day,
@@ -482,7 +567,13 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           db.prepare("UPDATE day_notes SET day = day - 1 WHERE trip_id = ? AND day > ?").run(tripId, op.day);
           db.prepare("UPDATE trips SET day_count = ? WHERE id = ?").run(prevCount - 1, tripId);
         }
-        inverse = { type: "replaceTrip", stops: activeStops, dayCount: prevCount };
+        inverse = {
+          type: "replaceTrip",
+          stops: activeStops,
+          dayCount: prevCount,
+          dayNotes: prevDayNotes,
+          dayTitles: prevDayTitles,
+        };
         break;
       }
 
@@ -491,12 +582,12 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           throw new OpError("Trip reached maximum stop limit");
         }
         const prevCount = trip.day_count ?? 1;
-        const maxDay = op.stops.reduce((m, s) => Math.max(m, s.day ?? 1), 1);
+        const maxDay = op.stops.reduce((m, s) => Math.max(m, s.day ?? 1), prevCount);
         db.prepare("UPDATE trips SET day_count = ? WHERE id = ?").run(maxDay, tripId);
         db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ?").run(tripId);
         const upsert = db.prepare(
-          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
            ON CONFLICT(trip_id, id) DO UPDATE SET
              position = excluded.position,
              name = excluded.name,
@@ -507,7 +598,10 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
              approximate = excluded.approximate,
              place_id = excluded.place_id,
              source_url = excluded.source_url,
+             link_url = excluded.link_url,
+             preview_image = excluded.preview_image,
              day = excluded.day,
+             time = excluded.time,
              deleted = 0`,
         );
         op.stops.forEach((s, idx) => {
@@ -523,7 +617,10 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
             s.approximate ? 1 : 0,
             s.placeId ?? null,
             s.sourceUrl ?? null,
+            s.linkUrl ?? null,
+            s.previewImage ?? null,
             s.day ?? 1,
+            s.time ?? "",
           );
         });
         inverse = { type: "replaceTrip", stops: activeStops, dayCount: prevCount };
@@ -545,8 +642,11 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
       trip: {
         id: trip.id,
         seq: nextSeq,
+        ...(updatedTrip?.title ? { title: updatedTrip.title } : {}),
+        ...(updatedTrip?.start_date ? { startDate: updatedTrip.start_date } : {}),
         dayCount: updatedTrip?.day_count ?? 1,
         dayNotes: getDayNotes(db, tripId),
+        dayTitles: getDayTitles(db, tripId),
         stops: nextStops,
       },
       op,

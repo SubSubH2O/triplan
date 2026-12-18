@@ -9,10 +9,16 @@ export interface RoutePoint {
   lng: number;
 }
 
+export interface RouteLeg {
+  distanceMeters: number;
+  durationSeconds: number;
+}
+
 export interface RouteResult {
   path: [number, number][]; // [lat, lng] pairs for Leaflet
   distanceMeters: number;
   durationSeconds: number;
+  legs?: RouteLeg[];
 }
 
 export interface Geocoder {

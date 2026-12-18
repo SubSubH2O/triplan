@@ -1,4 +1,4 @@
-import { ProviderError, type RoutePoint, type RouteResult, type Router } from "./types.js";
+import { ProviderError, type RouteLeg, type RoutePoint, type RouteResult, type Router } from "./types.js";
 
 export interface OsrmConfig {
   baseUrl?: string;
@@ -12,6 +12,7 @@ interface OsrmResponse {
   routes?: {
     distance: number;
     duration: number;
+    legs?: { distance: number; duration: number }[];
     geometry?: {
       coordinates: [number, number][]; // [lng, lat]
     };
@@ -48,6 +49,7 @@ export function osrm(cfg: OsrmConfig = {}): Router {
       const fullPath: [number, number][] = [];
       let distanceMeters = 0;
       let durationSeconds = 0;
+      const legs: RouteLeg[] = [];
 
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
@@ -81,9 +83,14 @@ export function osrm(cfg: OsrmConfig = {}): Router {
         }
         distanceMeters += firstRoute.distance;
         durationSeconds += firstRoute.duration;
+        for (const leg of firstRoute.legs ?? []) {
+          legs.push({ distanceMeters: leg.distance, durationSeconds: leg.duration });
+        }
       }
 
-      return { path: fullPath, distanceMeters, durationSeconds };
+      return legs.length > 0
+        ? { path: fullPath, distanceMeters, durationSeconds, legs }
+        : { path: fullPath, distanceMeters, durationSeconds };
     },
   };
 }

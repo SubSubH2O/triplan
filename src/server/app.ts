@@ -14,6 +14,7 @@ import { parseOperation } from "../shared/operations.js";
 import { createTripRecord, deleteTripRecord, getHistoryRows } from "./db.js";
 import { createRateLimiter, type RateLimiter } from "./limits.js";
 import { applyOperation, getTripState, OpError } from "./operations.js";
+import { fetchLinkPreview } from "./link-preview.js";
 import { resolveMapsUrl, ResolverError } from "./resolver.js";
 
 export interface AppConfig {
@@ -31,7 +32,7 @@ const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://upload.wikimedia.org",
+  "img-src 'self' data: https:",
   "connect-src 'self' ws: wss: https://nominatim.openstreetmap.org https://router.project-osrm.org",
   "object-src 'none'",
   "base-uri 'self'",
@@ -175,6 +176,23 @@ export function createApp(cfg: AppConfig): Hono {
     } catch (err) {
       const msg = err instanceof ProviderError ? err.message : "Geocoding failed";
       return c.json({ error: msg }, 502);
+    }
+  });
+
+  app.get("/api/link-preview", async (c) => {
+    const ip = getClientIp(c.req.raw.headers);
+    if (!resolveLimiter.allow(ip)) {
+      return c.json({ error: "Rate limit exceeded" }, 429);
+    }
+    const rawUrl = c.req.query("url")?.trim() ?? "";
+    if (!rawUrl || rawUrl.length > 2048) {
+      return c.json({ error: "Invalid URL" }, 400);
+    }
+    try {
+      const preview = await fetchLinkPreview(rawUrl);
+      return c.json(preview);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to fetch preview" }, 400);
     }
   });
 

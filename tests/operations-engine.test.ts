@@ -131,4 +131,58 @@ describe("operation engine", () => {
     expect(del1.trip.dayNotes).toEqual({ 1: "Hotel check-in 3pm" });
     db.close();
   });
+
+  it("supports Ideas (day 0), trip title/startDate, and day subtitles", () => {
+    const db = openDb(":memory:");
+    createTripRecord(db, "t1");
+    const meta = applyOperation(db, "t1", {
+      type: "setTripMeta",
+      title: "Tokyo Trip",
+      startDate: "2026-12-20",
+    });
+    expect(meta.trip.title).toBe("Tokyo Trip");
+    expect(meta.trip.startDate).toBe("2026-12-20");
+
+    const idea = applyOperation(db, "t1", { type: "addStop", stop: { ...makeStop("s0", "Cafe"), day: 0 } });
+    expect(idea.trip.stops[0]?.day).toBe(0);
+
+    const wb = applyOperation(db, "t1", {
+      type: "addStop",
+      stop: {
+        ...makeStop("wb1", "Japan Reel"),
+        day: -1,
+        lat: null,
+        lng: null,
+        linkUrl: "https://www.facebook.com/share/r/1DiS1zQoSY/",
+        previewImage: "https://scontent.example.com/thumb.jpg",
+      },
+    });
+    expect(wb.applied).toBe(true);
+    expect(wb.trip.stops.find((s) => s.id === "wb1")?.day).toBe(-1);
+    expect(wb.trip.stops.find((s) => s.id === "wb1")?.linkUrl).toBe("https://www.facebook.com/share/r/1DiS1zQoSY/");
+
+    const dayTitle = applyOperation(db, "t1", { type: "setDayTitle", day: 1, title: "Shibuya" });
+    expect(dayTitle.trip.dayTitles).toEqual({ 1: "Shibuya" });
+
+    const undone = applyOperation(db, "t1", { type: "undo", targetSeq: dayTitle.seq });
+    expect(undone.trip.dayTitles).toEqual({});
+
+    // Regression: replaceTrip preserves stop.time and empty dayCount, and deleteDay undo restores dayNotes/dayTitles
+    applyOperation(db, "t1", { type: "addDay" });
+    applyOperation(db, "t1", { type: "setDayTitle", day: 1, title: "Day One" });
+    applyOperation(db, "t1", { type: "setDayNote", day: 1, note: "Bring umbrella" });
+    const timedStop = { ...makeStop("t1-s", "Breakfast"), day: 1, time: "08:30" };
+    applyOperation(db, "t1", { type: "addStop", stop: timedStop });
+    const replaced = applyOperation(db, "t1", { type: "replaceTrip", stops: [timedStop] });
+    expect(replaced.trip.stops[0]?.time).toBe("08:30");
+    expect(replaced.trip.dayCount).toBe(2);
+
+    const delDay1 = applyOperation(db, "t1", { type: "deleteDay", day: 1 });
+    expect(delDay1.trip.dayNotes).toEqual({});
+    expect(delDay1.trip.dayTitles).toEqual({});
+    const undoDelDay1 = applyOperation(db, "t1", { type: "undo", targetSeq: delDay1.seq });
+    expect(undoDelDay1.trip.dayNotes).toEqual({ 1: "Bring umbrella" });
+    expect(undoDelDay1.trip.dayTitles).toEqual({ 1: "Day One" });
+    db.close();
+  });
 });

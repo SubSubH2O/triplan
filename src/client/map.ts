@@ -160,7 +160,7 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
         routeLine = null;
       }
       if (path.length >= 2) {
-        routeLine = L.polyline(path, { color: "#2563eb", weight: 4, opacity: 0.85 }).addTo(map);
+        routeLine = L.polyline(path, { color: "#E05A47", weight: 4.5, opacity: 0.9 }).addTo(map);
       }
     },
 
