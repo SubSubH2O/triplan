@@ -83,10 +83,31 @@ textarea {
   background: var(--surface);
 }
 
+textarea {
+  resize: none;
+  overflow-y: hidden;
+}
+
 .layout {
   display: grid;
   grid-template-columns: minmax(420px, 58%) 1fr;
   height: 100vh;
+}
+
+.layout.map-hidden {
+  grid-template-columns: 1fr;
+}
+
+.layout.map-hidden .map-pane {
+  display: none;
+}
+
+.layout.map-hidden .sidebar {
+  max-width: 860px;
+  width: 100%;
+  margin: 0 auto;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
 }
 
 .sidebar {
@@ -420,10 +441,60 @@ textarea {
   font-weight: 600;
 }
 
-.day-delete-btn {
+.day-delete-btn,
+.day-note-toggle {
   padding: 4px 8px;
   font-size: 12px;
   white-space: nowrap;
+}
+
+.day-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.day-note-toggle.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.day-note-toggle.has-note {
+  font-weight: 600;
+}
+
+.day-note-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 16px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border);
+}
+
+.day-note-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.day-note-close {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.stop-time-input {
+  width: auto;
+  font-size: 12px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  flex-shrink: 0;
 }
 
 .stop-day-select {
@@ -543,6 +614,19 @@ textarea {
 
   .sidebar.sheet-peek {
     height: 140px;
+  }
+
+  .layout.map-hidden .sidebar {
+    max-width: none;
+    height: 100dvh;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-top: none;
+  }
+
+  .layout.map-hidden .sheet-handle {
+    display: none;
   }
 
   .sheet-handle {

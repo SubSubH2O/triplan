@@ -9,6 +9,7 @@ export interface Stop {
   placeId?: string;
   sourceUrl?: string;
   day?: number;
+  time?: string;
   deleted?: boolean;
 }
 
@@ -16,6 +17,7 @@ export interface Trip {
   id: string;
   seq: number;
   dayCount?: number;
+  dayNotes?: Record<number, string>;
   stops: Stop[];
 }
 
@@ -26,6 +28,7 @@ export interface StopPatch {
   lng?: number;
   approximate?: boolean;
   day?: number;
+  time?: string;
 }
 
 export type Operation =
@@ -34,6 +37,7 @@ export type Operation =
   | { type: "updateStop"; stopId: string; patch: StopPatch }
   | { type: "removeStop"; stopId: string }
   | { type: "setNote"; stopId: string; note: string }
+  | { type: "setDayNote"; day: number; note: string }
   | { type: "addDay" }
   | { type: "deleteDay"; day: number }
   | { type: "replaceTrip"; stops: Stop[] }

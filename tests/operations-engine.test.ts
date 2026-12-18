@@ -107,4 +107,28 @@ describe("operation engine", () => {
     expect(undone.trip.stops.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
     db.close();
   });
+
+  it("supports stop start time and per-day notes", () => {
+    const db = openDb(":memory:");
+    createTripRecord(db, "t1");
+    applyOperation(db, "t1", { type: "addDay" });
+    applyOperation(db, "t1", { type: "addStop", stop: { ...makeStop("s1", "A"), day: 1, time: "09:00" } });
+    const updated = applyOperation(db, "t1", {
+      type: "updateStop",
+      stopId: "s1",
+      patch: { time: "10:30" },
+    });
+    expect(updated.trip.stops[0]?.time).toBe("10:30");
+
+    const dn1 = applyOperation(db, "t1", { type: "setDayNote", day: 2, note: "Hotel check-in 3pm" });
+    expect(dn1.trip.dayNotes).toEqual({ 2: "Hotel check-in 3pm" });
+
+    const undoneNote = applyOperation(db, "t1", { type: "undo", targetSeq: dn1.seq });
+    expect(undoneNote.trip.dayNotes).toEqual({});
+
+    applyOperation(db, "t1", { type: "setDayNote", day: 2, note: "Hotel check-in 3pm" });
+    const del1 = applyOperation(db, "t1", { type: "deleteDay", day: 1 });
+    expect(del1.trip.dayNotes).toEqual({ 1: "Hotel check-in 3pm" });
+    db.close();
+  });
 });

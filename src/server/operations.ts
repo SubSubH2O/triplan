@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import type { Operation, Stop, StopPatch, Trip } from "../shared/types.js";
 import {
   getActiveStopRows,
+  getDayNotes,
   getStopRow,
   getTripRecord,
   MAX_HISTORY_PER_TRIP,
@@ -16,6 +17,7 @@ type InverseAction =
   | { type: "moveStop"; stopId: string; afterId: string | null }
   | { type: "updateStop"; stopId: string; patch: StopPatch }
   | { type: "setNote"; stopId: string; note: string }
+  | { type: "setDayNote"; day: number; note: string }
   | { type: "setDayCount"; dayCount: number }
   | { type: "replaceTrip"; stops: Stop[]; dayCount?: number };
 
@@ -51,6 +53,9 @@ function rowToStop(row: StopRow): Stop {
   if (row.source_url !== null) {
     stop.sourceUrl = row.source_url;
   }
+  if (row.time) {
+    stop.time = row.time;
+  }
   return stop;
 }
 
@@ -58,7 +63,7 @@ export function getTripState(db: Database.Database, tripId: string): Trip | null
   const trip = getTripRecord(db, tripId);
   if (!trip) return null;
   const stops = getActiveStopRows(db, tripId).map(rowToStop);
-  return { id: trip.id, seq: trip.seq, dayCount: trip.day_count ?? 1, stops };
+  return { id: trip.id, seq: trip.seq, dayCount: trip.day_count ?? 1, dayNotes: getDayNotes(db, tripId), stops };
 }
 
 function reindexActiveStops(db: Database.Database, tripId: string, orderedIds: string[]): void {
@@ -147,7 +152,8 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
            lat = COALESCE(?, lat),
            lng = COALESCE(?, lng),
            approximate = COALESCE(?, approximate),
-           day = COALESCE(?, day)
+           day = COALESCE(?, day),
+           time = COALESCE(?, time)
          WHERE trip_id = ? AND id = ?`,
       ).run(
         inverse.patch.name ?? null,
@@ -156,6 +162,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
         inverse.patch.lng ?? null,
         inverse.patch.approximate === undefined ? null : inverse.patch.approximate ? 1 : 0,
         inverse.patch.day ?? null,
+        inverse.patch.time ?? null,
         tripId,
         inverse.stopId,
       );
@@ -169,6 +176,13 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
         tripId,
         inverse.stopId,
       );
+      break;
+    }
+    case "setDayNote": {
+      db.prepare(
+        `INSERT INTO day_notes (trip_id, day, note) VALUES (?, ?, ?)
+         ON CONFLICT(trip_id, day) DO UPDATE SET note = excluded.note`,
+      ).run(tripId, inverse.day, inverse.note);
       break;
     }
     case "setDayCount": {
@@ -253,7 +267,13 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
       return {
         applied: true,
         seq: nextSeq,
-        trip: { id: trip.id, seq: nextSeq, dayCount: updatedTrip?.day_count ?? 1, stops: nextStops },
+        trip: {
+          id: trip.id,
+          seq: nextSeq,
+          dayCount: updatedTrip?.day_count ?? 1,
+          dayNotes: getDayNotes(db, tripId),
+          stops: nextStops,
+        },
         op,
       };
     }
@@ -282,8 +302,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         }
         const nextOrder = insertStopAt(orderedIds, op.stop.id, op.afterId);
         db.prepare(
-          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, time, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         ).run(
           tripId,
           op.stop.id,
@@ -297,6 +317,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           op.stop.placeId ?? null,
           op.stop.sourceUrl ?? null,
           stopDay,
+          op.stop.time ?? "",
         );
         reindexActiveStops(db, tripId, nextOrder);
         inverse = { type: "removeStop", stopId: op.stop.id };
@@ -345,6 +366,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
             db.prepare("UPDATE trips SET day_count = ? WHERE id = ?").run(op.patch.day, tripId);
           }
         }
+        if (op.patch.time !== undefined) oldPatch.time = target.time ?? "";
 
         db.prepare(
           `UPDATE stops SET
@@ -353,7 +375,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
              lat = COALESCE(?, lat),
              lng = COALESCE(?, lng),
              approximate = COALESCE(?, approximate),
-             day = COALESCE(?, day)
+             day = COALESCE(?, day),
+             time = COALESCE(?, time)
            WHERE trip_id = ? AND id = ?`,
         ).run(
           op.patch.name ?? null,
@@ -362,6 +385,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           op.patch.lng ?? null,
           op.patch.approximate === undefined ? null : op.patch.approximate ? 1 : 0,
           op.patch.day ?? null,
+          op.patch.time ?? null,
           tripId,
           op.stopId,
         );
@@ -406,6 +430,18 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         break;
       }
 
+      case "setDayNote": {
+        const prevRow = db
+          .prepare("SELECT note FROM day_notes WHERE trip_id = ? AND day = ?")
+          .get(tripId, op.day) as { note: string } | undefined;
+        db.prepare(
+          `INSERT INTO day_notes (trip_id, day, note) VALUES (?, ?, ?)
+           ON CONFLICT(trip_id, day) DO UPDATE SET note = excluded.note`,
+        ).run(tripId, op.day, op.note);
+        inverse = { type: "setDayNote", day: op.day, note: prevRow?.note ?? "" };
+        break;
+      }
+
       case "addDay": {
         if (trip.day_count >= 365) {
           return {
@@ -437,11 +473,13 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           tripId,
           op.day,
         );
+        db.prepare("DELETE FROM day_notes WHERE trip_id = ? AND day = ?").run(tripId, op.day);
         if (prevCount > 1) {
           db.prepare("UPDATE stops SET day = day - 1 WHERE trip_id = ? AND day > ? AND deleted = 0").run(
             tripId,
             op.day,
           );
+          db.prepare("UPDATE day_notes SET day = day - 1 WHERE trip_id = ? AND day > ?").run(tripId, op.day);
           db.prepare("UPDATE trips SET day_count = ? WHERE id = ?").run(prevCount - 1, tripId);
         }
         inverse = { type: "replaceTrip", stops: activeStops, dayCount: prevCount };
@@ -504,7 +542,13 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
     return {
       applied: true,
       seq: nextSeq,
-      trip: { id: trip.id, seq: nextSeq, dayCount: updatedTrip?.day_count ?? 1, stops: nextStops },
+      trip: {
+        id: trip.id,
+        seq: nextSeq,
+        dayCount: updatedTrip?.day_count ?? 1,
+        dayNotes: getDayNotes(db, tripId),
+        stops: nextStops,
+      },
       op,
     };
   });

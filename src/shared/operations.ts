@@ -45,6 +45,10 @@ function isValidDay(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 365;
 }
 
+function isValidTime(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 20;
+}
+
 function parseStop(raw: unknown): Stop | null {
   if (!isRecord(raw)) return null;
   if (!isNonEmptyId(raw.id)) return null;
@@ -83,6 +87,11 @@ function parseStop(raw: unknown): Stop | null {
     stop.day = raw.day;
   }
 
+  if (raw.time !== undefined) {
+    if (!isValidTime(raw.time)) return null;
+    stop.time = raw.time;
+  }
+
   return stop;
 }
 
@@ -115,6 +124,11 @@ function parseStopPatch(raw: unknown): StopPatch | null {
   if (raw.day !== undefined) {
     if (!isValidDay(raw.day)) return null;
     patch.day = raw.day;
+    keys++;
+  }
+  if (raw.time !== undefined) {
+    if (!isValidTime(raw.time)) return null;
+    patch.time = raw.time;
     keys++;
   }
 
@@ -153,6 +167,11 @@ export function parseOperation(raw: unknown): Operation | null {
       if (!isNonEmptyId(raw.stopId)) return null;
       if (typeof raw.note !== "string" || raw.note.length > MAX_NOTE_LEN) return null;
       return { type: "setNote", stopId: raw.stopId, note: raw.note };
+    }
+    case "setDayNote": {
+      if (!isValidDay(raw.day)) return null;
+      if (typeof raw.note !== "string" || raw.note.length > MAX_NOTE_LEN) return null;
+      return { type: "setDayNote", day: raw.day, note: raw.note };
     }
     case "addDay": {
       return { type: "addDay" };

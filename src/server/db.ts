@@ -19,6 +19,7 @@ export interface StopRow {
   place_id: string | null;
   source_url: string | null;
   day: number;
+  time: string;
   deleted: number;
 }
 
@@ -69,8 +70,17 @@ export function openDb(dbPath: string): Database.Database {
       place_id TEXT,
       source_url TEXT,
       day INTEGER NOT NULL DEFAULT 1,
+      time TEXT NOT NULL DEFAULT '',
       deleted INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (trip_id, id),
+      FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS day_notes (
+      trip_id TEXT NOT NULL,
+      day INTEGER NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (trip_id, day),
       FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
     );
 
@@ -99,6 +109,9 @@ export function openDb(dbPath: string): Database.Database {
   }
   if (!cols.some((c) => c.name === "day")) {
     db.exec("ALTER TABLE stops ADD COLUMN day INTEGER NOT NULL DEFAULT 1");
+  }
+  if (!cols.some((c) => c.name === "time")) {
+    db.exec("ALTER TABLE stops ADD COLUMN time TEXT NOT NULL DEFAULT ''");
   }
 
   return db;
@@ -133,7 +146,7 @@ export function getTripRecord(db: Database.Database, id: string): TripRow | null
 export function getActiveStopRows(db: Database.Database, tripId: string): StopRow[] {
   return db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, time, deleted
        FROM stops WHERE trip_id = ? AND deleted = 0 ORDER BY position ASC`,
     )
     .all(tripId) as StopRow[];
@@ -142,11 +155,22 @@ export function getActiveStopRows(db: Database.Database, tripId: string): StopRo
 export function getStopRow(db: Database.Database, tripId: string, stopId: string): StopRow | null {
   const row = db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, day, time, deleted
        FROM stops WHERE trip_id = ? AND id = ?`,
     )
     .get(tripId, stopId) as StopRow | undefined;
   return row ?? null;
+}
+
+export function getDayNotes(db: Database.Database, tripId: string): Record<number, string> {
+  const rows = db
+    .prepare("SELECT day, note FROM day_notes WHERE trip_id = ? AND note != ''")
+    .all(tripId) as { day: number; note: string }[];
+  const out: Record<number, string> = {};
+  for (const r of rows) {
+    out[r.day] = r.note;
+  }
+  return out;
 }
 
 export function getHistoryRows(db: Database.Database, tripId: string): HistoryRow[] {
