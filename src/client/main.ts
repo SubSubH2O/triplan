@@ -2,7 +2,7 @@ import "./styles.css";
 import Sortable from "sortablejs";
 import { extractGoogleMapsUrl } from "../parser/extract-url.js";
 import type { GeoResult, RouteLeg, RouteResult } from "../providers/types.js";
-import type { Operation, Stop, Trip } from "../shared/types.js";
+import { STOP_TAGS, type Operation, type Stop, type Trip } from "../shared/types.js";
 import { buildMarkdownPlan, buildPrintableHtml } from "./export.js";
 import { createIcon } from "./icons.js";
 import { createTripMap, type TripMap } from "./map.js";
@@ -27,6 +27,22 @@ interface LinkPreviewData {
   description?: string;
   image?: string;
   siteName?: string;
+}
+
+const TAG_LABELS: Record<string, string> = {
+  food: "Food",
+  sight: "Sight",
+  shop: "Shop",
+  transit: "Transit",
+  hotel: "Hotel",
+  backup: "Backup",
+};
+
+function createTagBadge(tag: string): HTMLSpanElement {
+  const span = document.createElement("span");
+  span.className = `stop-tag-pill tag-${tag}`;
+  span.textContent = TAG_LABELS[tag] ?? tag;
+  return span;
 }
 
 const GOOGLE_MAPS_HOSTS = new Set([
@@ -1307,7 +1323,14 @@ function renderTrip(tripId: string): void {
         wbControls.className = "wb-controls";
         wbControls.append(daySelect, delBtn);
 
-        footer.append(hostEl, wbControls);
+        const wbMetaLeft = document.createElement("div");
+        wbMetaLeft.className = "wb-footer-left";
+        if (item.tag) {
+          wbMetaLeft.appendChild(createTagBadge(item.tag));
+        }
+        wbMetaLeft.appendChild(hostEl);
+
+        footer.append(wbMetaLeft, wbControls);
         card.append(link, footer);
         list.appendChild(card);
 
@@ -1453,6 +1476,9 @@ function renderTrip(tripId: string): void {
       titleSpan.className = "stop-summary-title";
       titleSpan.textContent = stop.name;
       summaryTop.appendChild(titleSpan);
+      if (stop.tag) {
+        summaryTop.appendChild(createTagBadge(stop.tag));
+      }
       summaryMain.appendChild(summaryTop);
 
       if (combinedNote && !isExpanded) {
@@ -1572,7 +1598,28 @@ function renderTrip(tripId: string): void {
           }
         });
 
-        editHead.append(nameInput, timeInput, daySelect);
+        const tagSelect = document.createElement("select");
+        tagSelect.className = "stop-tag-select";
+        tagSelect.title = "Tag";
+        const noneOpt = document.createElement("option");
+        noneOpt.value = "";
+        noneOpt.textContent = "Tag";
+        if (!stop.tag) noneOpt.selected = true;
+        tagSelect.appendChild(noneOpt);
+        for (const t of STOP_TAGS) {
+          const opt = document.createElement("option");
+          opt.value = t;
+          opt.textContent = TAG_LABELS[t] ?? t;
+          if (t === stop.tag) opt.selected = true;
+          tagSelect.appendChild(opt);
+        }
+        tagSelect.addEventListener("change", () => {
+          if (tagSelect.value !== (stop.tag ?? "")) {
+            sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { tag: tagSelect.value } });
+          }
+        });
+
+        editHead.append(nameInput, timeInput, tagSelect, daySelect);
         details.appendChild(editHead);
 
         const photoStrip = document.createElement("div");

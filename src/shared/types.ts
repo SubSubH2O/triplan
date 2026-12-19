@@ -1,3 +1,6 @@
+export const STOP_TAGS = ["food", "sight", "shop", "transit", "hotel", "backup"] as const;
+export type StopTag = (typeof STOP_TAGS)[number];
+
 export interface Stop {
   id: string;
   name: string;
@@ -12,6 +15,7 @@ export interface Stop {
   previewImage?: string;
   day?: number;
   time?: string;
+  tag?: string;
   deleted?: boolean;
 }
 
@@ -34,6 +38,7 @@ export interface StopPatch {
   approximate?: boolean;
   day?: number;
   time?: string;
+  tag?: string;
 }
 
 export type Operation =

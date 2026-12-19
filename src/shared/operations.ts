@@ -1,4 +1,4 @@
-import type { Operation, Stop, StopPatch } from "./types.js";
+import { STOP_TAGS, type Operation, type Stop, type StopPatch } from "./types.js";
 
 const MAX_ID_LEN = 64;
 const MAX_NAME_LEN = 300;
@@ -64,6 +64,12 @@ function isValidDate(value: unknown): value is string {
   return typeof value === "string" && (value === "" || /^\d{4}-\d{2}-\d{2}$/.test(value));
 }
 
+const ALLOWED_TAGS = new Set<string>(STOP_TAGS);
+
+function isValidTag(value: unknown): value is string {
+  return typeof value === "string" && (value === "" || ALLOWED_TAGS.has(value));
+}
+
 function isValidTime(value: unknown): value is string {
   return typeof value === "string" && value.length <= 20;
 }
@@ -121,6 +127,11 @@ function parseStop(raw: unknown): Stop | null {
     stop.time = raw.time;
   }
 
+  if (raw.tag !== undefined) {
+    if (!isValidTag(raw.tag)) return null;
+    if (raw.tag) stop.tag = raw.tag;
+  }
+
   return stop;
 }
 
@@ -158,6 +169,11 @@ function parseStopPatch(raw: unknown): StopPatch | null {
   if (raw.time !== undefined) {
     if (!isValidTime(raw.time)) return null;
     patch.time = raw.time;
+    keys++;
+  }
+  if (raw.tag !== undefined) {
+    if (!isValidTag(raw.tag)) return null;
+    patch.tag = raw.tag;
     keys++;
   }
 

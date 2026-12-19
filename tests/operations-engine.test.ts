@@ -171,10 +171,11 @@ describe("operation engine", () => {
     applyOperation(db, "t1", { type: "addDay" });
     applyOperation(db, "t1", { type: "setDayTitle", day: 1, title: "Day One" });
     applyOperation(db, "t1", { type: "setDayNote", day: 1, note: "Bring umbrella" });
-    const timedStop = { ...makeStop("t1-s", "Breakfast"), day: 1, time: "08:30" };
+    const timedStop = { ...makeStop("t1-s", "Breakfast"), day: 1, time: "08:30", tag: "food" };
     applyOperation(db, "t1", { type: "addStop", stop: timedStop });
     const replaced = applyOperation(db, "t1", { type: "replaceTrip", stops: [timedStop] });
     expect(replaced.trip.stops[0]?.time).toBe("08:30");
+    expect(replaced.trip.stops[0]?.tag).toBe("food");
     expect(replaced.trip.dayCount).toBe(2);
 
     const delDay1 = applyOperation(db, "t1", { type: "deleteDay", day: 1 });

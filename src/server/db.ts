@@ -22,6 +22,7 @@ export interface StopRow {
   preview_image: string | null;
   day: number;
   time: string;
+  tag: string;
   deleted: number;
 }
 
@@ -79,6 +80,7 @@ export function openDb(dbPath: string): Database.Database {
       preview_image TEXT,
       day INTEGER NOT NULL DEFAULT 1,
       time TEXT NOT NULL DEFAULT '',
+      tag TEXT NOT NULL DEFAULT '',
       deleted INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (trip_id, id),
       FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
@@ -139,6 +141,9 @@ export function openDb(dbPath: string): Database.Database {
   if (!cols.some((c) => c.name === "link_url")) {
     db.exec("ALTER TABLE stops ADD COLUMN link_url TEXT");
   }
+  if (!cols.some((c) => c.name === "tag")) {
+    db.exec("ALTER TABLE stops ADD COLUMN tag TEXT NOT NULL DEFAULT ''");
+  }
 
   return db;
 }
@@ -170,7 +175,7 @@ export function getTripRecord(db: Database.Database, id: string): TripRow | null
 export function getActiveStopRows(db: Database.Database, tripId: string): StopRow[] {
   return db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, deleted
        FROM stops WHERE trip_id = ? AND deleted = 0 ORDER BY position ASC`,
     )
     .all(tripId) as StopRow[];
@@ -179,7 +184,7 @@ export function getActiveStopRows(db: Database.Database, tripId: string): StopRo
 export function getStopRow(db: Database.Database, tripId: string, stopId: string): StopRow | null {
   const row = db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, deleted
        FROM stops WHERE trip_id = ? AND id = ?`,
     )
     .get(tripId, stopId) as StopRow | undefined;

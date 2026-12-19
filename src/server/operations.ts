@@ -71,6 +71,9 @@ function rowToStop(row: StopRow): Stop {
   if (row.time) {
     stop.time = row.time;
   }
+  if (row.tag) {
+    stop.tag = row.tag;
+  }
   return stop;
 }
 
@@ -177,7 +180,8 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
            lng = COALESCE(?, lng),
            approximate = COALESCE(?, approximate),
            day = COALESCE(?, day),
-           time = COALESCE(?, time)
+           time = COALESCE(?, time),
+           tag = COALESCE(?, tag)
          WHERE trip_id = ? AND id = ?`,
       ).run(
         inverse.patch.name ?? null,
@@ -187,6 +191,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
         inverse.patch.approximate === undefined ? null : inverse.patch.approximate ? 1 : 0,
         inverse.patch.day ?? null,
         inverse.patch.time ?? null,
+        inverse.patch.tag ?? null,
         tripId,
         inverse.stopId,
       );
@@ -245,8 +250,8 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
         }
       }
       const upsert = db.prepare(
-        `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
          ON CONFLICT(trip_id, id) DO UPDATE SET
            position = excluded.position,
            name = excluded.name,
@@ -261,6 +266,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
            preview_image = excluded.preview_image,
            day = excluded.day,
            time = excluded.time,
+           tag = excluded.tag,
            deleted = 0`,
       );
       inverse.stops.forEach((s, idx) => {
@@ -280,6 +286,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
           s.previewImage ?? null,
           s.day ?? 1,
           s.time ?? "",
+          s.tag ?? "",
         );
       });
       break;
@@ -361,8 +368,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         }
         const nextOrder = insertStopAt(orderedIds, op.stop.id, op.afterId);
         db.prepare(
-          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         ).run(
           tripId,
           op.stop.id,
@@ -379,6 +386,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           op.stop.previewImage ?? null,
           stopDay,
           op.stop.time ?? "",
+          op.stop.tag ?? "",
         );
         reindexActiveStops(db, tripId, nextOrder);
         inverse = { type: "removeStop", stopId: op.stop.id };
@@ -428,6 +436,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           }
         }
         if (op.patch.time !== undefined) oldPatch.time = target.time ?? "";
+        if (op.patch.tag !== undefined) oldPatch.tag = target.tag ?? "";
 
         db.prepare(
           `UPDATE stops SET
@@ -437,7 +446,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
              lng = COALESCE(?, lng),
              approximate = COALESCE(?, approximate),
              day = COALESCE(?, day),
-             time = COALESCE(?, time)
+             time = COALESCE(?, time),
+             tag = COALESCE(?, tag)
            WHERE trip_id = ? AND id = ?`,
         ).run(
           op.patch.name ?? null,
@@ -447,6 +457,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           op.patch.approximate === undefined ? null : op.patch.approximate ? 1 : 0,
           op.patch.day ?? null,
           op.patch.time ?? null,
+          op.patch.tag ?? null,
           tripId,
           op.stopId,
         );
@@ -586,8 +597,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         db.prepare("UPDATE trips SET day_count = ? WHERE id = ?").run(maxDay, tripId);
         db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ?").run(tripId);
         const upsert = db.prepare(
-          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
            ON CONFLICT(trip_id, id) DO UPDATE SET
              position = excluded.position,
              name = excluded.name,
@@ -602,6 +613,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
              preview_image = excluded.preview_image,
              day = excluded.day,
              time = excluded.time,
+             tag = excluded.tag,
              deleted = 0`,
         );
         op.stops.forEach((s, idx) => {
@@ -621,6 +633,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
             s.previewImage ?? null,
             s.day ?? 1,
             s.time ?? "",
+            s.tag ?? "",
           );
         });
         inverse = { type: "replaceTrip", stops: activeStops, dayCount: prevCount };
