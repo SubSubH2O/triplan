@@ -692,6 +692,42 @@ textarea {
   background: var(--bg);
 }
 
+.stop-card.tag-food,
+.wb-card.tag-food {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.stop-card.tag-sight,
+.wb-card.tag-sight {
+  background: #f0f9ff;
+  border-color: #bae6fd;
+}
+
+.stop-card.tag-shop,
+.wb-card.tag-shop {
+  background: #fdf2f8;
+  border-color: #fbcfe8;
+}
+
+.stop-card.tag-transit,
+.wb-card.tag-transit {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+.stop-card.tag-hotel,
+.wb-card.tag-hotel {
+  background: #f5f3ff;
+  border-color: #ddd6fe;
+}
+
+.stop-card.tag-backup,
+.wb-card.tag-backup {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
 .stop-num.unpinned {
   background: var(--border);
   color: var(--muted);
@@ -957,6 +993,7 @@ textarea {
   flex-direction: column;
   gap: 12px;
   margin-top: 10px;
+  min-height: 64px;
 }
 
 .whiteboard-empty {

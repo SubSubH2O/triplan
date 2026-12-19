@@ -16,6 +16,7 @@ export interface Stop {
   day?: number;
   time?: string;
   tag?: string;
+  whiteboard?: boolean;
   deleted?: boolean;
 }
 
@@ -39,6 +40,7 @@ export interface StopPatch {
   day?: number;
   time?: string;
   tag?: string;
+  whiteboard?: boolean;
 }
 
 export type Operation =

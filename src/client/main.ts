@@ -214,6 +214,7 @@ function renderTrip(tripId: string): void {
   }
 
   function isWhiteboardStop(s: Stop): boolean {
+    if (s.whiteboard !== undefined) return s.whiteboard;
     return (s.day ?? 1) === -1 || (Boolean(s.linkUrl) && s.lat === null);
   }
 
@@ -425,6 +426,11 @@ function renderTrip(tripId: string): void {
 
   const whiteboardPanel = document.createElement("section");
   whiteboardPanel.className = "whiteboard-panel";
+  const whiteboardHeaderEl = document.createElement("div");
+  whiteboardHeaderEl.className = "whiteboard-header";
+  const whiteboardListEl = document.createElement("div");
+  whiteboardListEl.className = "whiteboard-list";
+  whiteboardPanel.append(whiteboardHeaderEl, whiteboardListEl);
 
   const routeBar = document.createElement("div");
   routeBar.className = "route-bar";
@@ -433,17 +439,50 @@ function renderTrip(tripId: string): void {
   const stopListEl = document.createElement("div");
   stopListEl.className = "stop-list";
 
+  function computeStopAfterId(movedId: string, newIdx: number): string | null {
+    const orderedIds = Array.from(stopListEl.children)
+      .map((el) => (el as HTMLElement).dataset.stopId)
+      .filter((id): id is string => Boolean(id));
+    if (newIdx > 0) {
+      return orderedIds[newIdx - 1] ?? null;
+    }
+    const dayStops = getDayStops();
+    const firstDayStop = dayStops.find((s) => s.id !== movedId);
+    if (firstDayStop) {
+      const globalIdx = currentTrip.stops.findIndex((s) => s.id === firstDayStop.id);
+      return globalIdx > 0 ? (currentTrip.stops[globalIdx - 1]?.id ?? null) : null;
+    }
+    return null;
+  }
+
   Sortable.create(stopListEl, {
+    group: "day-items",
     animation: 180,
-    draggable: ".stop-card",
+    draggable: ".stop-card, .wb-card",
     handle: ".drag-handle",
     ghostClass: "sortable-ghost",
     dragClass: "sortable-drag",
     onStart() {
       isDragging = true;
     },
+    onAdd(evt) {
+      isDragging = false;
+      const movedId = (evt.item as HTMLElement).dataset.stopId;
+      const newIdx = evt.newIndex ?? 0;
+      if (movedId) {
+        const afterId = computeStopAfterId(movedId, newIdx);
+        sync?.sendOp({ type: "updateStop", stopId: movedId, patch: { whiteboard: false } });
+        sync?.sendOp({ type: "moveStop", stopId: movedId, afterId });
+      }
+      if (pendingRender) {
+        pendingRender = false;
+        renderWhiteboard();
+        renderStopList();
+      }
+    },
     onEnd(evt) {
       isDragging = false;
+      if (evt.from !== evt.to) return;
       const oldIdx = evt.oldIndex;
       const newIdx = evt.newIndex;
       if (oldIdx !== undefined && newIdx !== undefined && oldIdx !== newIdx) {
@@ -451,23 +490,45 @@ function renderTrip(tripId: string): void {
           .map((el) => (el as HTMLElement).dataset.stopId)
           .filter((id): id is string => Boolean(id));
         const movedId = orderedIds[newIdx];
-        let afterId: string | null = null;
-        if (newIdx > 0) {
-          afterId = orderedIds[newIdx - 1] ?? null;
-        } else {
-          const dayStops = getDayStops();
-          const firstDayStop = dayStops.find((s) => s.id !== movedId);
-          if (firstDayStop) {
-            const globalIdx = currentTrip.stops.findIndex((s) => s.id === firstDayStop.id);
-            afterId = globalIdx > 0 ? (currentTrip.stops[globalIdx - 1]?.id ?? null) : null;
-          }
-        }
         if (movedId) {
-          sync?.sendOp({ type: "moveStop", stopId: movedId, afterId });
+          sync?.sendOp({ type: "moveStop", stopId: movedId, afterId: computeStopAfterId(movedId, newIdx) });
         }
       }
       if (pendingRender) {
         pendingRender = false;
+        renderWhiteboard();
+        renderStopList();
+      }
+    },
+  });
+
+  Sortable.create(whiteboardListEl, {
+    group: "day-items",
+    animation: 180,
+    draggable: ".wb-card, .stop-card",
+    handle: ".drag-handle",
+    ghostClass: "sortable-ghost",
+    dragClass: "sortable-drag",
+    onStart() {
+      isDragging = true;
+    },
+    onAdd(evt) {
+      isDragging = false;
+      const movedId = (evt.item as HTMLElement).dataset.stopId;
+      if (movedId) {
+        sync?.sendOp({ type: "updateStop", stopId: movedId, patch: { whiteboard: true } });
+      }
+      if (pendingRender) {
+        pendingRender = false;
+        renderWhiteboard();
+        renderStopList();
+      }
+    },
+    onEnd() {
+      isDragging = false;
+      if (pendingRender) {
+        pendingRender = false;
+        renderWhiteboard();
         renderStopList();
       }
     },
@@ -705,6 +766,7 @@ function renderTrip(tripId: string): void {
           lng: null,
           approximate: false,
           day: activeDay,
+          whiteboard: true,
           linkUrl: preview.url,
           ...(preview.image ? { previewImage: preview.image } : {}),
         };
@@ -1204,14 +1266,17 @@ function renderTrip(tripId: string): void {
   }
 
   function renderWhiteboard() {
-    whiteboardPanel.innerHTML = "";
+    if (isDragging) {
+      pendingRender = true;
+      return;
+    }
+    whiteboardHeaderEl.innerHTML = "";
+    whiteboardListEl.innerHTML = "";
     const items = getWhiteboardStops(activeDay);
     const dayCount = getDayCount();
     const isDesktopTwoCol = !mapVisible && window.innerWidth > 900;
     const isOpen = isDesktopTwoCol || !whiteboardCollapsed;
 
-    const header = document.createElement("div");
-    header.className = "whiteboard-header";
     const title = document.createElement("span");
     title.className = "whiteboard-title";
     const scopeLabel = activeDay === 0 ? "Ideas" : `Day ${activeDay}`;
@@ -1226,29 +1291,32 @@ function renderTrip(tripId: string): void {
       whiteboardCollapsed = !whiteboardCollapsed;
       renderWhiteboard();
     });
-    header.append(title, toggleBtn);
-    whiteboardPanel.appendChild(header);
+    whiteboardHeaderEl.append(title, toggleBtn);
 
+    whiteboardListEl.style.display = isOpen ? "flex" : "none";
     if (!isOpen) return;
-
-    const list = document.createElement("div");
-    list.className = "whiteboard-list";
 
     if (items.length === 0) {
       const empty = document.createElement("div");
       empty.className = "whiteboard-empty";
-      empty.textContent = "No links yet";
-      list.appendChild(empty);
+      empty.textContent = "Drop stops here or paste a link";
+      whiteboardListEl.appendChild(empty);
     } else {
       for (const item of items) {
         const card = document.createElement("div");
-        card.className = "wb-card";
+        card.className = item.tag ? `wb-card tag-${item.tag}` : "wb-card";
+        card.dataset.stopId = item.id;
 
-        const link = document.createElement("a");
+        const targetHref = item.linkUrl ?? item.sourceUrl ?? (item.lat !== null && item.lng !== null
+          ? `https://www.google.com/maps/search/?api=1&query=${item.lat},${item.lng}`
+          : "");
+        const link = document.createElement(targetHref ? "a" : "div");
         link.className = "wb-link";
-        link.href = item.linkUrl ?? item.sourceUrl ?? "#";
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
+        if (targetHref && link instanceof HTMLAnchorElement) {
+          link.href = targetHref;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
 
         if (item.previewImage) {
           const img = document.createElement("img");
@@ -1266,10 +1334,11 @@ function renderTrip(tripId: string): void {
         nameEl.textContent = item.name;
         meta.appendChild(nameEl);
 
-        if (item.description) {
+        const descText = item.description || item.note;
+        if (descText) {
           const descEl = document.createElement("div");
           descEl.className = "wb-desc";
-          descEl.textContent = item.description;
+          descEl.textContent = descText;
           meta.appendChild(descEl);
         }
 
@@ -1278,12 +1347,21 @@ function renderTrip(tripId: string): void {
         const footer = document.createElement("div");
         footer.className = "wb-footer";
 
+        const wbHandle = document.createElement("span");
+        wbHandle.className = "drag-handle";
+        wbHandle.title = "Drag to itinerary";
+        wbHandle.appendChild(createIcon("grip", 13));
+
         const hostEl = document.createElement("span");
         hostEl.className = "wb-host";
-        try {
-          hostEl.textContent = new URL(item.linkUrl ?? item.sourceUrl ?? "").hostname.replace(/^www\./, "");
-        } catch {
-          hostEl.textContent = "link";
+        if (targetHref) {
+          try {
+            hostEl.textContent = new URL(targetHref).hostname.replace(/^www\./, "");
+          } catch {
+            hostEl.textContent = "link";
+          }
+        } else {
+          hostEl.textContent = "note";
         }
 
         const daySelect = document.createElement("select");
@@ -1325,6 +1403,7 @@ function renderTrip(tripId: string): void {
 
         const wbMetaLeft = document.createElement("div");
         wbMetaLeft.className = "wb-footer-left";
+        wbMetaLeft.appendChild(wbHandle);
         if (item.tag) {
           wbMetaLeft.appendChild(createTagBadge(item.tag));
         }
@@ -1332,7 +1411,7 @@ function renderTrip(tripId: string): void {
 
         footer.append(wbMetaLeft, wbControls);
         card.append(link, footer);
-        list.appendChild(card);
+        whiteboardListEl.appendChild(card);
 
         if (!item.previewImage && item.linkUrl) {
           const cached = linkPreviewCache.get(item.linkUrl);
@@ -1372,8 +1451,6 @@ function renderTrip(tripId: string): void {
         }
       }
     }
-
-    whiteboardPanel.appendChild(list);
   }
 
   function syncDayView() {
@@ -1430,6 +1507,7 @@ function renderTrip(tripId: string): void {
       card.className = [
         isExpanded ? "stop-card expanded" : "stop-card compact",
         isRouted ? "" : "unpinned",
+        stop.tag ? `tag-${stop.tag}` : "",
       ]
         .filter(Boolean)
         .join(" ");
