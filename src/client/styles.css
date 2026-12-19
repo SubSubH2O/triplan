@@ -692,6 +692,30 @@ textarea {
   background: var(--bg);
 }
 
+.stop-num.unpinned {
+  background: var(--border);
+  color: var(--muted);
+}
+
+.suggestion-item.unpinned-opt {
+  color: var(--teal);
+  font-weight: 600;
+  border-top: 1px solid var(--border);
+}
+
+.stop-card:hover {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.stop-card.active,
+.stop-card.expanded {
+  background: var(--surface);
+  border: 1px solid var(--teal);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+  margin: 4px 0;
+}
+
 .stop-card.tag-food,
 .wb-card.tag-food {
   background: #fffbeb;
@@ -728,28 +752,9 @@ textarea {
   border-color: #bbf7d0;
 }
 
-.stop-num.unpinned {
-  background: var(--border);
-  color: var(--muted);
-}
-
-.suggestion-item.unpinned-opt {
-  color: var(--teal);
-  font-weight: 600;
-  border-top: 1px solid var(--border);
-}
-
-.stop-card:hover {
-  background: rgba(255, 255, 255, 0.72);
-}
-
 .stop-card.active,
 .stop-card.expanded {
-  background: var(--surface);
-  border: 1px solid var(--teal);
-  border-radius: 8px;
-  box-shadow: var(--shadow-sm);
-  margin: 4px 0;
+  border-color: var(--teal);
 }
 
 .stop-card.remote-highlight {
