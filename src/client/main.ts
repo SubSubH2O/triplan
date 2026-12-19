@@ -585,6 +585,27 @@ function renderTrip(tripId: string): void {
     return results[0] ?? null;
   }
 
+  function addUnpinnedStop(name: string) {
+    const clean = name.trim();
+    if (!clean) return;
+    sync?.sendOp({
+      type: "addStop",
+      stop: {
+        id: crypto.randomUUID(),
+        name: clean,
+        description: "",
+        note: "",
+        lat: null,
+        lng: null,
+        approximate: false,
+        day: activeDay,
+      },
+    });
+    linkInput.value = "";
+    hideSuggestions();
+    setStatus("Added item (no map pin)");
+  }
+
   function addGeoResult(geo: GeoResult, customName?: string) {
     const shortName = customName ?? (geo.name.split(",")[0]?.trim() || geo.name);
     const stop: Stop = {
@@ -618,10 +639,6 @@ function renderTrip(tripId: string): void {
       const results = await searchPlaces(q, searchAbort.signal);
       if (linkInput.value.trim() !== q) return;
       suggestionsEl.innerHTML = "";
-      if (results.length === 0) {
-        suggestionsEl.style.display = "none";
-        return;
-      }
       for (const item of results) {
         const btn = document.createElement("button");
         btn.type = "button";
@@ -630,6 +647,12 @@ function renderTrip(tripId: string): void {
         btn.addEventListener("click", () => addGeoResult(item));
         suggestionsEl.appendChild(btn);
       }
+      const noPinBtn = document.createElement("button");
+      noPinBtn.type = "button";
+      noPinBtn.className = "suggestion-item unpinned-opt";
+      noPinBtn.textContent = `+ Add "${q}" without map pin`;
+      noPinBtn.addEventListener("click", () => addUnpinnedStop(q));
+      suggestionsEl.appendChild(noPinBtn);
       suggestionsEl.style.display = "flex";
     }, 450);
   });
@@ -1376,10 +1399,12 @@ function renderTrip(tripId: string): void {
     }
 
     let routedIdx = -1;
+    let pinNumber = 0;
 
     dayStops.forEach((stop, idx) => {
       const isRouted = stop.lat !== null && stop.lng !== null;
       if (isRouted) {
+        pinNumber++;
         if (routedIdx >= 0 && mapVisible && currentRouteLegs[routedIdx]) {
           const leg = currentRouteLegs[routedIdx];
           if (leg) {
@@ -1396,12 +1421,18 @@ function renderTrip(tripId: string): void {
 
       const isExpanded = expandAllStops || stop.id === expandedStopId;
       const card = document.createElement("div");
-      card.className = isExpanded ? "stop-card expanded" : "stop-card compact";
+      card.className = [
+        isExpanded ? "stop-card expanded" : "stop-card compact",
+        isRouted ? "" : "unpinned",
+      ]
+        .filter(Boolean)
+        .join(" ");
       card.dataset.stopId = stop.id;
       if (stop.id === activeStopId) card.classList.add("active");
       if (stop.id === highlightedStopId) card.classList.add("remote-highlight");
 
       const combinedNote = [stop.description.trim(), stop.note.trim()].filter(Boolean).join("\n");
+      const showOutboundLink = isRouted || Boolean(stop.sourceUrl) || Boolean(stop.linkUrl);
       const mapsLink = createMapsLinkElement(stop);
 
       const summary = document.createElement("div");
@@ -1414,8 +1445,14 @@ function renderTrip(tripId: string): void {
       handle.addEventListener("click", (e) => e.stopPropagation());
 
       const num = document.createElement("span");
-      num.className = "stop-num";
-      num.textContent = String(idx + 1);
+      if (isRouted) {
+        num.className = "stop-num";
+        num.textContent = String(pinNumber);
+      } else {
+        num.className = "stop-num unpinned";
+        num.title = "No map pin";
+        num.appendChild(createIcon("note", 12));
+      }
 
       const summaryMain = document.createElement("div");
       summaryMain.className = "stop-summary-main";
@@ -1467,7 +1504,11 @@ function renderTrip(tripId: string): void {
       chevron.className = "stop-chevron";
       chevron.appendChild(createIcon(isExpanded ? "chevronUp" : "chevronDown", 15));
 
-      summary.append(mapsLink, chevron);
+      if (showOutboundLink) {
+        summary.append(mapsLink, chevron);
+      } else {
+        summary.appendChild(chevron);
+      }
       summary.addEventListener("click", () => {
         activeStopId = stop.id;
         if (expandAllStops) {
@@ -1609,7 +1650,7 @@ function renderTrip(tripId: string): void {
         const focusBtn = document.createElement("button");
         focusBtn.type = "button";
         focusBtn.append(createIcon("pin", 13), document.createTextNode(" Pin"));
-        focusBtn.disabled = stop.lat === null;
+        focusBtn.style.display = stop.lat === null ? "none" : "";
         focusBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           activeStopId = stop.id;

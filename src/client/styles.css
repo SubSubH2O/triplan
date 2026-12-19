@@ -688,6 +688,21 @@ textarea {
   transition: background-color 180ms var(--ease-out), box-shadow 180ms var(--ease-out), border-color 180ms var(--ease-out);
 }
 
+.stop-card.unpinned {
+  background: var(--bg);
+}
+
+.stop-num.unpinned {
+  background: var(--border);
+  color: var(--muted);
+}
+
+.suggestion-item.unpinned-opt {
+  color: var(--teal);
+  font-weight: 600;
+  border-top: 1px solid var(--border);
+}
+
 .stop-card:hover {
   background: rgba(255, 255, 255, 0.72);
 }
