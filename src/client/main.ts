@@ -665,24 +665,7 @@ function renderTrip(tripId: string): void {
 
     const extractedUrl = extractGoogleMapsUrl(trimmed);
     if (!extractedUrl) {
-      addBtn.disabled = true;
-      setStatus("Searching...");
-      const results = await searchPlaces(trimmed);
-      addBtn.disabled = false;
-      if (results.length === 0) {
-        setStatus("No place found. Try a link or another name.", true);
-        return;
-      }
-      for (const item of results) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "suggestion-item";
-        btn.textContent = item.name;
-        btn.addEventListener("click", () => addGeoResult(item));
-        suggestionsEl.appendChild(btn);
-      }
-      suggestionsEl.style.display = "flex";
-      setStatus("Pick a result below to add.");
+      addUnpinnedStop(trimmed);
       return;
     }
 
