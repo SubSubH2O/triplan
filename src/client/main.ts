@@ -176,6 +176,7 @@ function renderTrip(tripId: string): void {
   let historyList: HistoryEntry[] = [];
   let activeDay = 1;
   let expandedStopId: string | null = null;
+  let expandAllStops = false;
   let currentRouteLegs: RouteLeg[] = [];
   let whiteboardCollapsed = true;
   let pendingSelectNewDay = false;
@@ -910,7 +911,7 @@ function renderTrip(tripId: string): void {
       renderStrip([{ url: stop.previewImage, caption: stop.name }]);
       return;
     }
-    if (stop.linkUrl) {
+    if (stop.linkUrl || stop.lat === null || stop.lng === null) {
       container.style.display = "none";
       return;
     }
@@ -1083,6 +1084,22 @@ function renderTrip(tripId: string): void {
       sync?.sendOp({ type: "replaceTrip", stops: nextStops });
     });
 
+    const expandAllBtn = document.createElement("button");
+    expandAllBtn.type = "button";
+    expandAllBtn.className = expandAllStops ? "day-note-toggle active" : "day-note-toggle";
+    expandAllBtn.title = expandAllStops ? "Collapse all stops" : "Expand all stops";
+    expandAllBtn.append(
+      createIcon(expandAllStops ? "chevronUp" : "chevronDown", 13),
+      document.createTextNode(expandAllStops ? " Collapse" : " Expand"),
+    );
+    expandAllBtn.disabled = getDayStops(activeDay).length === 0;
+    expandAllBtn.addEventListener("click", () => {
+      expandAllStops = !expandAllStops;
+      if (!expandAllStops) expandedStopId = null;
+      renderDayTabs();
+      renderStopList();
+    });
+
     const delDayBtn = document.createElement("button");
     delDayBtn.type = "button";
     delDayBtn.className = "day-delete-btn danger";
@@ -1116,7 +1133,7 @@ function renderTrip(tripId: string): void {
       sync?.sendOp({ type: "deleteDay", day: dayToDelete });
     });
 
-    dayActions.append(sortTimeBtn, delDayBtn);
+    dayActions.append(sortTimeBtn, expandAllBtn, delDayBtn);
     dayBar.append(tabsWrap, dayActions);
 
     if (activeDay >= 1) {
@@ -1377,7 +1394,7 @@ function renderTrip(tripId: string): void {
         routedIdx++;
       }
 
-      const isExpanded = stop.id === expandedStopId;
+      const isExpanded = expandAllStops || stop.id === expandedStopId;
       const card = document.createElement("div");
       card.className = isExpanded ? "stop-card expanded" : "stop-card compact";
       card.dataset.stopId = stop.id;
@@ -1453,7 +1470,13 @@ function renderTrip(tripId: string): void {
       summary.append(mapsLink, chevron);
       summary.addEventListener("click", () => {
         activeStopId = stop.id;
-        expandedStopId = isExpanded ? null : stop.id;
+        if (expandAllStops) {
+          expandAllStops = false;
+          expandedStopId = null;
+          renderDayTabs();
+        } else {
+          expandedStopId = isExpanded ? null : stop.id;
+        }
         renderStopList();
       });
       card.appendChild(summary);
@@ -1476,13 +1499,30 @@ function renderTrip(tripId: string): void {
         });
 
         const timeInput = document.createElement("input");
-        timeInput.type = "time";
+        timeInput.type = "text";
+        timeInput.inputMode = "numeric";
+        timeInput.maxLength = 5;
+        timeInput.placeholder = "HH:MM";
         timeInput.className = "stop-time-input";
-        timeInput.title = "Optional start time";
+        timeInput.title = "Optional 24h start time (e.g. 19:50)";
         timeInput.value = stop.time ?? "";
         timeInput.addEventListener("change", () => {
-          if (timeInput.value !== (stop.time ?? "")) {
-            sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { time: timeInput.value } });
+          const raw = timeInput.value.trim();
+          let normalized = "";
+          if (raw) {
+            const m = raw.match(/^(\d{1,2}):?(\d{2})$/);
+            const hh = m ? Number(m[1]) : -1;
+            const mm = m ? Number(m[2]) : -1;
+            if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+              normalized = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+            } else {
+              timeInput.value = stop.time ?? "";
+              return;
+            }
+          }
+          timeInput.value = normalized;
+          if (normalized !== (stop.time ?? "")) {
+            sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { time: normalized } });
           }
         });
 

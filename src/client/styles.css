@@ -833,7 +833,8 @@ textarea {
 }
 
 .stop-time-input {
-  width: 112px;
+  width: 72px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
