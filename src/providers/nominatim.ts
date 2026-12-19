@@ -53,13 +53,14 @@ export function nominatim(cfg: NominatimConfig): Geocoder {
         const cachedInside = cache.get(key);
         if (cachedInside) return cachedInside;
 
-        const url = `${baseUrl}/search?format=json&limit=5&q=${encodeURIComponent(query.trim())}`;
+        const url = `${baseUrl}/search?format=json&limit=5&accept-language=en&q=${encodeURIComponent(query.trim())}`;
         let res: Response;
         try {
           res = await fetchFn(url, {
             headers: {
               "User-Agent": cfg.userAgent,
               Accept: "application/json",
+              "Accept-Language": "en",
             },
           });
         } catch (err) {

@@ -39,7 +39,7 @@ export function photon(cfg: PhotonConfig): Geocoder {
       const cached = cache.get(key);
       if (cached) return cached;
 
-      const url = `${baseUrl}/api/?q=${encodeURIComponent(query.trim())}&limit=5`;
+      const url = `${baseUrl}/api/?q=${encodeURIComponent(query.trim())}&limit=5&lang=en`;
       let res: Response;
       try {
         res = await fetchFn(url, {
