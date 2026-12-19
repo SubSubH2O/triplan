@@ -1152,6 +1152,18 @@ textarea {
   color: var(--muted);
 }
 
+.stop-address-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.stop-address-row input {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+
 .stop-actions {
   display: flex;
   align-items: center;

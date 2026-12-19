@@ -37,6 +37,8 @@ export interface StopPatch {
   lat?: number;
   lng?: number;
   approximate?: boolean;
+  sourceUrl?: string;
+  linkUrl?: string;
   day?: number;
   time?: string;
   tag?: string;

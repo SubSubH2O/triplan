@@ -166,6 +166,16 @@ function parseStopPatch(raw: unknown): StopPatch | null {
     patch.approximate = raw.approximate;
     keys++;
   }
+  if (raw.sourceUrl !== undefined) {
+    if (raw.sourceUrl !== "" && !isValidGoogleSourceUrl(raw.sourceUrl)) return null;
+    patch.sourceUrl = raw.sourceUrl;
+    keys++;
+  }
+  if (raw.linkUrl !== undefined) {
+    if (raw.linkUrl !== "" && !isValidHttpUrl(raw.linkUrl)) return null;
+    patch.linkUrl = raw.linkUrl;
+    keys++;
+  }
   if (raw.day !== undefined) {
     if (!isValidStopDay(raw.day)) return null;
     patch.day = raw.day;

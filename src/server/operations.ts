@@ -182,6 +182,8 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
            lat = COALESCE(?, lat),
            lng = COALESCE(?, lng),
            approximate = COALESCE(?, approximate),
+           source_url = CASE WHEN ? IS NOT NULL THEN NULLIF(?, '') ELSE source_url END,
+           link_url = CASE WHEN ? IS NOT NULL THEN NULLIF(?, '') ELSE link_url END,
            day = COALESCE(?, day),
            time = COALESCE(?, time),
            tag = COALESCE(?, tag),
@@ -193,6 +195,10 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
         inverse.patch.lat ?? null,
         inverse.patch.lng ?? null,
         inverse.patch.approximate === undefined ? null : inverse.patch.approximate ? 1 : 0,
+        inverse.patch.sourceUrl ?? null,
+        inverse.patch.sourceUrl ?? null,
+        inverse.patch.linkUrl ?? null,
+        inverse.patch.linkUrl ?? null,
         inverse.patch.day ?? null,
         inverse.patch.time ?? null,
         inverse.patch.tag ?? null,
@@ -437,6 +443,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         if (op.patch.lat !== undefined) oldPatch.lat = target.lat ?? 0;
         if (op.patch.lng !== undefined) oldPatch.lng = target.lng ?? 0;
         if (op.patch.approximate !== undefined) oldPatch.approximate = target.approximate === 1;
+        if (op.patch.sourceUrl !== undefined) oldPatch.sourceUrl = target.source_url ?? "";
+        if (op.patch.linkUrl !== undefined) oldPatch.linkUrl = target.link_url ?? "";
         if (op.patch.day !== undefined) {
           oldPatch.day = target.day ?? 1;
           if (op.patch.day > trip.day_count) {
@@ -454,6 +462,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
              lat = COALESCE(?, lat),
              lng = COALESCE(?, lng),
              approximate = COALESCE(?, approximate),
+             source_url = CASE WHEN ? IS NOT NULL THEN NULLIF(?, '') ELSE source_url END,
+             link_url = CASE WHEN ? IS NOT NULL THEN NULLIF(?, '') ELSE link_url END,
              day = COALESCE(?, day),
              time = COALESCE(?, time),
              tag = COALESCE(?, tag),
@@ -465,6 +475,10 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           op.patch.lat ?? null,
           op.patch.lng ?? null,
           op.patch.approximate === undefined ? null : op.patch.approximate ? 1 : 0,
+          op.patch.sourceUrl ?? null,
+          op.patch.sourceUrl ?? null,
+          op.patch.linkUrl ?? null,
+          op.patch.linkUrl ?? null,
           op.patch.day ?? null,
           op.patch.time ?? null,
           op.patch.tag ?? null,
