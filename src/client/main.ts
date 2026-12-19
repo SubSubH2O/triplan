@@ -1773,7 +1773,6 @@ function renderTrip(tripId: string): void {
 
         const addrRow = document.createElement("div");
         addrRow.className = "stop-address-row";
-        addrRow.style.display = "none";
 
         const addrInput = document.createElement("input");
         addrInput.type = "text";
@@ -1789,7 +1788,6 @@ function renderTrip(tripId: string): void {
           const val = addrInput.value.trim();
           if (!val) {
             sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { sourceUrl: "", linkUrl: "" } });
-            addrRow.style.display = "none";
             return;
           }
           addrSaveBtn.disabled = true;
@@ -1843,7 +1841,6 @@ function renderTrip(tripId: string): void {
             }
           }
           addrSaveBtn.disabled = false;
-          addrRow.style.display = "none";
         };
 
         addrSaveBtn.addEventListener("click", (e) => {
@@ -1858,16 +1855,6 @@ function renderTrip(tripId: string): void {
         });
         addrRow.append(addrInput, addrSaveBtn);
 
-        const addrBtn = document.createElement("button");
-        addrBtn.type = "button";
-        addrBtn.append(createIcon("pin", 13), document.createTextNode(" Address"));
-        addrBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const opening = addrRow.style.display === "none";
-          addrRow.style.display = opening ? "flex" : "none";
-          if (opening) addrInput.focus();
-        });
-
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "danger";
@@ -1877,7 +1864,7 @@ function renderTrip(tripId: string): void {
           sync?.sendOp({ type: "removeStop", stopId: stop.id });
         });
 
-        actions.append(upBtn, downBtn, focusBtn, addrBtn, delBtn);
+        actions.append(upBtn, downBtn, focusBtn, delBtn);
         details.append(noteInput);
         const noteUrl = extractGoogleMapsUrl(combinedNote);
         if (noteUrl && (noteUrl.startsWith("https://") || noteUrl.startsWith("http://"))) {
