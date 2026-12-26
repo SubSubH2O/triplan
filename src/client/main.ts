@@ -717,11 +717,37 @@ function renderTrip(tripId: string): void {
     },
   });
 
-  // Day Bar (Swiss underlined tabs)
+  // Day Bar (full-width scrollable Swiss underlined tabs + pinned + Day button)
   const dayBar = document.createElement("div");
   dayBar.className = "day-bar";
+  const dayTabsEl = document.createElement("div");
+  dayTabsEl.className = "day-tabs";
+  dayTabsEl.addEventListener(
+    "wheel",
+    (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && dayTabsEl.scrollWidth > dayTabsEl.clientWidth) {
+        e.preventDefault();
+        dayTabsEl.scrollLeft += e.deltaY;
+      }
+    },
+    { passive: false },
+  );
+  const addDayBtn = document.createElement("button");
+  addDayBtn.type = "button";
+  addDayBtn.className = "day-tab add-day-btn";
+  addDayBtn.title = "Add day";
+  addDayBtn.append(createIcon("plus", 13), document.createTextNode("Day"));
+  addDayBtn.addEventListener("click", () => {
+    if (dispatchOp({ type: "addDay" })) {
+      activeDay = getDayCount();
+      lastRouteKey = "";
+      if (selectedStopId) closeDetailSheet(false);
+      syncDayView({ fitMap: true });
+    }
+  });
+  dayBar.append(dayTabsEl, addDayBtn);
 
-  // Day Subtitle (lives cleanly at the top of the scrollable timeline)
+  // Day Subtitle + Day Actions (lives cleanly at the top of the scrollable timeline)
   const dayTitleRow = document.createElement("div");
   dayTitleRow.className = "day-title-row";
   const dayTitleInput = document.createElement("input");
@@ -736,7 +762,9 @@ function renderTrip(tripId: string): void {
       dispatchOp({ type: "setDayTitle", day: activeDay, title: dayTitleInput.value.trim() });
     }
   });
-  dayTitleRow.appendChild(dayTitleInput);
+  const dayActionsEl = document.createElement("div");
+  dayActionsEl.className = "day-actions";
+  dayTitleRow.append(dayTitleInput, dayActionsEl);
 
   // Collapsible Day Note Drawer
   const dayNoteDrawer = document.createElement("div");
@@ -1594,19 +1622,21 @@ function renderTrip(tripId: string): void {
   }
 
   function renderDayTabs() {
-    dayBar.innerHTML = "";
+    const prevScrollLeft = dayTabsEl.scrollLeft;
+    dayTabsEl.innerHTML = "";
+    dayActionsEl.innerHTML = "";
     const dayCount = getDayCount();
     if (activeDay > dayCount) activeDay = dayCount;
 
-    const tabsWrap = document.createElement("div");
-    tabsWrap.className = "day-tabs";
+    let activeTabEl: HTMLButtonElement | null = null;
 
     const ideasBtn = document.createElement("button");
     ideasBtn.type = "button";
     ideasBtn.className = activeDay === 0 ? "day-tab active" : "day-tab";
     ideasBtn.textContent = formatDayTabLabel(0);
     ideasBtn.addEventListener("click", () => switchDay(0));
-    tabsWrap.appendChild(ideasBtn);
+    if (activeDay === 0) activeTabEl = ideasBtn;
+    dayTabsEl.appendChild(ideasBtn);
 
     for (let d = 1; d <= dayCount; d++) {
       const btn = document.createElement("button");
@@ -1617,25 +1647,15 @@ function renderTrip(tripId: string): void {
       dot.style.background = DAY_COLORS[(d - 1) % DAY_COLORS.length] ?? "#ffffff";
       btn.append(dot, document.createTextNode(formatDayTabLabel(d)));
       btn.addEventListener("click", () => switchDay(d));
-      tabsWrap.appendChild(btn);
+      if (d === activeDay) activeTabEl = btn;
+      dayTabsEl.appendChild(btn);
     }
 
-    const addDayBtn = document.createElement("button");
-    addDayBtn.type = "button";
-    addDayBtn.className = "day-tab add-day-btn";
-    addDayBtn.append(createIcon("plus", 13), document.createTextNode("Day"));
-    addDayBtn.addEventListener("click", () => {
-      if (dispatchOp({ type: "addDay" })) {
-        activeDay = getDayCount();
-        lastRouteKey = "";
-        if (selectedStopId) closeDetailSheet(false);
-        syncDayView({ fitMap: true });
-      }
-    });
-    tabsWrap.appendChild(addDayBtn);
-
-    const dayActions = document.createElement("div");
-    dayActions.className = "day-actions";
+    // Preserve horizontal scroll position and keep the selected day visible
+    dayTabsEl.scrollLeft = prevScrollLeft;
+    if (activeTabEl) {
+      activeTabEl.scrollIntoView({ inline: "nearest", block: "nearest" });
+    }
 
     const sortTimeBtn = document.createElement("button");
     sortTimeBtn.type = "button";
@@ -1727,18 +1747,19 @@ function renderTrip(tripId: string): void {
       showToast(`Deleted Day ${dayToDelete}`);
     });
 
-    dayActions.append(sortTimeBtn, noteToggleBtn, boardToggleBtn, delDayBtn);
-    dayBar.append(tabsWrap, dayActions);
+    dayActionsEl.append(sortTimeBtn, noteToggleBtn, boardToggleBtn, delDayBtn);
 
     if (activeDay >= 1) {
-      dayTitleRow.style.display = "block";
+      dayTitleRow.style.display = "flex";
+      dayTitleInput.style.display = "";
       if (document.activeElement !== dayTitleInput) {
         dayTitleInput.value = currentTrip.dayTitles?.[activeDay] ?? "";
       }
       dayTitleInput.placeholder = `Day ${activeDay} — add a subtitle…`;
       linkInput.placeholder = `Search a place or paste Maps link for Day ${activeDay}…`;
     } else {
-      dayTitleRow.style.display = "none";
+      dayTitleInput.style.display = "none";
+      dayTitleRow.style.display = isDesktopTwoCol ? "none" : "flex";
       linkInput.placeholder = "Search a place or paste a link for Ideas…";
     }
   }
