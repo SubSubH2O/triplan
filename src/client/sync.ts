@@ -14,7 +14,7 @@ export interface SyncHandlers {
 }
 
 export interface SyncClient {
-  sendOp(op: Operation): void;
+  sendOp(op: Operation): boolean;
   close(): void;
 }
 
@@ -25,6 +25,7 @@ export function connectTripSync(tripId: string, handlers: SyncHandlers): SyncCli
   let myConnId = "";
   let retryMs = 500;
   let pingTimer: number | null = null;
+  let reconnectTimer: number | null = null;
 
   function connect() {
     if (closedByUser) return;
@@ -80,6 +81,9 @@ export function connectTripSync(tripId: string, handlers: SyncHandlers): SyncCli
 
       if (msg.type === "rejected" || msg.type === "error") {
         handlers.onStatus(String(msg.reason ?? msg.message ?? "Sync error"), true);
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "resync" }));
+        }
       }
     });
 
@@ -90,7 +94,7 @@ export function connectTripSync(tripId: string, handlers: SyncHandlers): SyncCli
       }
       if (!closedByUser) {
         handlers.onStatus("Reconnecting...", false);
-        window.setTimeout(connect, retryMs);
+        reconnectTimer = window.setTimeout(connect, retryMs);
         retryMs = Math.min(retryMs * 2, 5000);
       }
     });
@@ -99,16 +103,18 @@ export function connectTripSync(tripId: string, handlers: SyncHandlers): SyncCli
   connect();
 
   return {
-    sendOp(op: Operation) {
+    sendOp(op: Operation): boolean {
       if (ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "op", op }));
-      } else {
-        handlers.onStatus("Not connected yet; please try again", true);
+        return true;
       }
+      handlers.onStatus("Not connected yet; please try again", true);
+      return false;
     },
     close() {
       closedByUser = true;
       if (pingTimer !== null) clearInterval(pingTimer);
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       ws?.close();
     },
   };

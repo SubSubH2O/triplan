@@ -11,13 +11,17 @@ type IconName =
   | "note"
   | "sort"
   | "chevronDown"
-  | "chevronUp"
   | "pin"
   | "plus"
   | "close"
   | "arrowUp"
   | "arrowDown"
-  | "route";
+  | "route"
+  | "search"
+  | "calendar"
+  | "more"
+  | "check"
+  | "externalLink";
 
 const ICON_PATHS: Record<IconName, string[]> = {
   grip: [
@@ -64,7 +68,6 @@ const ICON_PATHS: Record<IconName, string[]> = {
   ],
   sort: ["M3 6h18", "M7 12h10", "M11 18h2"],
   chevronDown: ["M6 9l6 6 6-6"],
-  chevronUp: ["M18 15l-6-6-6 6"],
   pin: [
     "M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z",
     "M12 10m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
@@ -78,6 +81,27 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M18 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z",
     "M8 17h5a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h5",
   ],
+  search: [
+    "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z",
+    "M21 21l-4.35-4.35",
+  ],
+  calendar: [
+    "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z",
+    "M16 2v4",
+    "M8 2v4",
+    "M3 10h18",
+  ],
+  more: [
+    "M12 12h.01",
+    "M19 12h.01",
+    "M5 12h.01",
+  ],
+  check: ["M20 6L9 17l-5-5"],
+  externalLink: [
+    "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+    "M15 3h6v6",
+    "M10 14L21 3",
+  ],
 };
 
 /** Create a crisp 1.75px-stroke inline SVG icon. */
@@ -88,7 +112,7 @@ export function createIcon(name: IconName, size = 15): SVGSVGElement {
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", name === "grip" ? "2.4" : "1.75");
+  svg.setAttribute("stroke-width", name === "grip" || name === "more" ? "2.5" : "1.75");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");

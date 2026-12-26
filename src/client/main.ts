@@ -1,12 +1,13 @@
 import "./styles.css";
 import Sortable from "sortablejs";
 import { extractGoogleMapsUrl } from "../parser/extract-url.js";
-import type { GeoResult, RouteLeg, RouteResult } from "../providers/types.js";
+import type { GeoResult, RouteResult } from "../providers/types.js";
 import { STOP_TAGS, type Operation, type Stop, type Trip } from "../shared/types.js";
 import { buildMarkdownPlan, buildPrintableHtml } from "./export.js";
 import { createIcon } from "./icons.js";
 import { createTripMap, type TripMap } from "./map.js";
 import { createMapsLinkElement } from "./maps-link-el.js";
+import { applyOpLocally } from "./optimistic.js";
 import { connectTripSync, type HistoryEntry, type SyncClient } from "./sync.js";
 
 interface ResolvedStop {
@@ -38,12 +39,7 @@ const TAG_LABELS: Record<string, string> = {
   backup: "Backup",
 };
 
-function createTagBadge(tag: string): HTMLSpanElement {
-  const span = document.createElement("span");
-  span.className = `stop-tag-pill tag-${tag}`;
-  span.textContent = TAG_LABELS[tag] ?? tag;
-  return span;
-}
+const DAY_COLORS = ["#ffffff", "#d4d4d8", "#a1a1aa", "#e4e4e7", "#cbd5e1", "#f4f4f5"];
 
 const GOOGLE_MAPS_HOSTS = new Set([
   "maps.app.goo.gl",
@@ -54,15 +50,30 @@ const GOOGLE_MAPS_HOSTS = new Set([
   "maps.google.com",
 ]);
 
-function isGoogleMapsUrl(urlStr: string): boolean {
+function isSafeHttpUrl(urlStr: string): boolean {
   try {
-    return GOOGLE_MAPS_HOSTS.has(new URL(urlStr).hostname.toLowerCase());
+    const u = new URL(urlStr);
+    return u.protocol === "https:" || u.protocol === "http:";
   } catch {
     return false;
   }
 }
 
-const appEl = document.getElementById("app") as HTMLElement;
+function isGoogleMapsUrl(urlStr: string): boolean {
+  try {
+    const u = new URL(urlStr);
+    return (u.protocol === "https:" || u.protocol === "http:") && GOOGLE_MAPS_HOSTS.has(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function createTagBadge(tag: string): HTMLSpanElement {
+  const span = document.createElement("span");
+  span.className = `stop-tag-pill tag-${tag}`;
+  span.textContent = TAG_LABELS[tag] ?? tag;
+  return span;
+}
 
 function haversineMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
   const R = 6371000;
@@ -90,6 +101,7 @@ function showChoiceModal(
   actions: { label: string; className?: string; value: string }[],
 ): Promise<string> {
   return new Promise((resolve) => {
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const backdrop = document.createElement("div");
     backdrop.className = "modal-backdrop";
     const modal = document.createElement("div");
@@ -100,9 +112,12 @@ function showChoiceModal(
     p.textContent = message;
     modal.appendChild(p);
 
+    const buttons: HTMLButtonElement[] = [];
+
     const close = (value: string) => {
       document.removeEventListener("keydown", onKeyDown);
       backdrop.remove();
+      prevFocused?.focus();
       resolve(value);
     };
 
@@ -110,6 +125,15 @@ function showChoiceModal(
       if (e.key === "Escape") {
         const cancelAct = actions.find((a) => a.value === "cancel" || a.value === "skip");
         close(cancelAct ? cancelAct.value : "cancel");
+        return;
+      }
+      if (e.key === "Tab" && buttons.length > 0) {
+        const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        e.preventDefault();
+        const nextIdx = e.shiftKey
+          ? (idx <= 0 ? buttons.length - 1 : idx - 1)
+          : (idx + 1) % buttons.length;
+        buttons[nextIdx]?.focus();
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -129,15 +153,23 @@ function showChoiceModal(
       btn.textContent = act.label;
       if (act.className) btn.className = act.className;
       btn.addEventListener("click", () => close(act.value));
+      buttons.push(btn);
       row.appendChild(btn);
     }
     modal.appendChild(row);
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);
+    buttons[0]?.focus();
   });
 }
 
+const appEl = document.getElementById("app") as HTMLElement;
+let activeCleanup: (() => void) | null = null;
+
 function renderHome(): void {
+  activeCleanup?.();
+  activeCleanup = null;
+
   appEl.innerHTML = "";
   const shell = document.createElement("div");
   shell.className = "home-shell";
@@ -152,7 +184,8 @@ function renderHome(): void {
   const title = document.createElement("h1");
   title.textContent = "Triplan";
   const desc = document.createElement("p");
-  desc.textContent = "Paste Google Maps links, see pins and a driving route, and share one link to edit together.";
+  desc.textContent =
+    "Paste Google Maps links, organize days on a visual timeline and map, and share one link to plan together.";
 
   const btn = document.createElement("button");
   btn.type = "button";
@@ -175,7 +208,7 @@ function renderHome(): void {
       history.pushState(null, "", `/t/${data.id}`);
       renderTrip(data.id);
     } catch {
-      errEl.textContent = "Network error";
+      errEl.textContent = "Network error — please try again";
       btn.disabled = false;
     }
   });
@@ -186,24 +219,44 @@ function renderHome(): void {
 }
 
 function renderTrip(tripId: string): void {
+  activeCleanup?.();
   appEl.innerHTML = "";
 
   let currentTrip: Trip = { id: tripId, seq: 0, dayCount: 1, stops: [] };
   let historyList: HistoryEntry[] = [];
   let activeDay = 1;
-  let expandedStopId: string | null = null;
-  let expandAllStops = false;
-  let currentRouteLegs: RouteLeg[] = [];
+  let dayNoteOpen = false;
   let whiteboardCollapsed = true;
-  let pendingSelectNewDay = false;
-  let activeStopId: string | null = null;
+  let selectedStopId: string | null = null;
+  let renderedDetailStopId: string | null = null;
+  let detailRefs: {
+    stopId: string;
+    idxPill: HTMLSpanElement | null;
+    nameInput: HTMLInputElement;
+    daySelect: HTMLSelectElement;
+    timeInput: HTMLInputElement;
+    tagButtons: Map<string, HTMLButtonElement>;
+    noteInput: HTMLTextAreaElement;
+    upBtn: HTMLButtonElement;
+    downBtn: HTMLButtonElement;
+    pinBtn: HTMLButtonElement;
+  } | null = null;
   let highlightedStopId: string | null = null;
+  let highlightTimer: number | null = null;
+  let mapResizeTimer: number | null = null;
+  let undoInFlight = false;
+  let lastRouteKey = "";
+  const routeCache = new Map<string, RouteResult>();
+  let routeDebounceTimer: number | null = null;
+  let routeAbort: AbortController | null = null;
   let isDragging = false;
   let pendingRender = false;
-  let routeAbort: AbortController | null = null;
   let mapApi: TripMap | null = null;
-  let mapVisible = false;
+  let mapVisible = window.innerWidth > 900;
   let sync: SyncClient | null = null;
+  let toastTimer: number | null = null;
+  let menuOpen = false;
+
   const photoCache = new Map<string, PlacePhoto[]>();
   const photoInflight = new Set<string>();
   const linkPreviewCache = new Map<string, LinkPreviewData>();
@@ -230,11 +283,23 @@ function renderTrip(tripId: string): void {
     return currentTrip.stops.filter((s) => !isWhiteboardStop(s) && (s.day ?? 1) === day);
   }
 
+  function getStopNumber(stopId: string, dayStops = getDayStops()): number | null {
+    let n = 0;
+    for (const s of dayStops) {
+      if (s.lat !== null && s.lng !== null) {
+        n++;
+        if (s.id === stopId) return n;
+      }
+    }
+    return null;
+  }
+
+  // Shell DOM
   const layout = document.createElement("div");
   layout.className = mapVisible ? "layout" : "layout map-hidden";
 
   const sidebar = document.createElement("aside");
-  sidebar.className = "sidebar sheet-expanded";
+  sidebar.className = mapVisible ? "sidebar sheet-peek" : "sidebar";
 
   const sheetHandle = document.createElement("div");
   sheetHandle.className = "sheet-handle";
@@ -244,11 +309,103 @@ function renderTrip(tripId: string): void {
   sheetHandle.appendChild(sheetPill);
   sidebar.appendChild(sheetHandle);
 
-  // Compact Fathom-Indigo Trip Bar
-  const topbar = document.createElement("div");
-  topbar.className = "topbar";
-  const topMain = document.createElement("div");
-  topMain.className = "topbar-main";
+  const SIDEBAR_OFFSET_PX = 534;
+  const DETAIL_OFFSET_PX = 370;
+
+  function getSidebarPaddingLeft(): number {
+    return window.innerWidth > 900 && mapVisible ? SIDEBAR_OFFSET_PX : 0;
+  }
+
+  function getFocusOffsetLeft(): number {
+    if (window.innerWidth <= 900 || !mapVisible) return 0;
+    return selectedStopId ? SIDEBAR_OFFSET_PX + DETAIL_OFFSET_PX : SIDEBAR_OFFSET_PX;
+  }
+
+  // Quiet Utility Row + Hero Editorial Trip Header
+  const utilityBar = document.createElement("header");
+  utilityBar.className = "utility-bar";
+
+  const brandGroup = document.createElement("div");
+  brandGroup.className = "brand-group";
+  const brandMark = document.createElement("span");
+  brandMark.className = "brand-mark";
+  brandMark.appendChild(createIcon("route", 14));
+  const brandName = document.createElement("span");
+  brandName.className = "brand-name";
+  brandName.textContent = "Triplan";
+
+  const presenceBadge = document.createElement("span");
+  presenceBadge.className = "badge";
+  presenceBadge.setAttribute("role", "status");
+  presenceBadge.setAttribute("aria-atomic", "true");
+  presenceBadge.setAttribute("aria-label", "1 online");
+  presenceBadge.title = "1 online";
+  const presenceDot = document.createElement("span");
+  presenceDot.className = "live-dot";
+  const presenceText = document.createElement("span");
+  presenceText.textContent = "1";
+  presenceBadge.append(presenceDot, presenceText);
+
+  brandGroup.append(brandMark, brandName, presenceBadge);
+
+  const topActions = document.createElement("div");
+  topActions.className = "topbar-actions";
+
+  function triggerUndo() {
+    if (undoInFlight) return;
+    const latest = historyList[0];
+    if (!latest) return;
+    if (sync?.sendOp({ type: "undo", targetSeq: latest.seq })) {
+      undoInFlight = true;
+      undoBtn.disabled = true;
+    }
+  }
+
+  const undoBtn = document.createElement("button");
+  undoBtn.type = "button";
+  undoBtn.className = "bar-btn icon-only ghost";
+  undoBtn.title = "Undo last change (Cmd/Ctrl+Z)";
+  undoBtn.setAttribute("aria-label", "Undo last change");
+  undoBtn.append(createIcon("undo", 15));
+  undoBtn.disabled = true;
+  undoBtn.addEventListener("click", triggerUndo);
+
+  const mapToggleBtn = document.createElement("button");
+  mapToggleBtn.type = "button";
+  mapToggleBtn.className = "bar-btn icon-only ghost desktop-map-toggle";
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "bar-btn share-pill";
+  copyBtn.append(createIcon("share", 13), document.createTextNode(" Share"));
+  copyBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      copyBtn.replaceChildren(createIcon("check", 13), document.createTextNode(" Copied"));
+      showToast("Share link copied to clipboard");
+      setTimeout(() => {
+        copyBtn.replaceChildren(createIcon("share", 13), document.createTextNode(" Share"));
+      }, 1600);
+    } catch {
+      showToast("Could not copy link — copy it from the address bar", true);
+    }
+  });
+
+  const moreBtn = document.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "bar-btn icon-only ghost";
+  moreBtn.title = "More options";
+  moreBtn.setAttribute("aria-label", "More options");
+  moreBtn.setAttribute("aria-haspopup", "menu");
+  moreBtn.setAttribute("aria-expanded", "false");
+  moreBtn.append(createIcon("more", 16));
+
+  topActions.append(undoBtn, mapToggleBtn, copyBtn, moreBtn);
+  utilityBar.append(brandGroup, topActions);
+
+  // Hero Trip Title & Date Strip
+  const tripHero = document.createElement("div");
+  tripHero.className = "trip-hero";
 
   const tripTitleInput = document.createElement("input");
   tripTitleInput.type = "text";
@@ -258,10 +415,16 @@ function renderTrip(tripId: string): void {
   tripTitleInput.addEventListener("change", () => {
     const next = tripTitleInput.value.trim();
     if (next !== (currentTrip.title ?? "")) {
-      sync?.sendOp({ type: "setTripMeta", title: next });
+      dispatchOp({ type: "setTripMeta", title: next });
     }
   });
 
+  const tripMetaStrip = document.createElement("div");
+  tripMetaStrip.className = "trip-meta-strip";
+
+  const dateWrap = document.createElement("div");
+  dateWrap.className = "trip-date-pill";
+  dateWrap.appendChild(createIcon("calendar", 12));
   const startDateInput = document.createElement("input");
   startDateInput.type = "date";
   startDateInput.className = "trip-date-input";
@@ -269,125 +432,142 @@ function renderTrip(tripId: string): void {
   startDateInput.setAttribute("aria-label", "Trip start date");
   startDateInput.addEventListener("change", () => {
     if (startDateInput.value !== (currentTrip.startDate ?? "")) {
-      sync?.sendOp({ type: "setTripMeta", startDate: startDateInput.value });
+      dispatchOp({ type: "setTripMeta", startDate: startDateInput.value });
+    }
+  });
+  dateWrap.appendChild(startDateInput);
+
+  // Inline route summary pill inside meta strip (no separate colored banner bar)
+  const routeBar = document.createElement("div");
+  routeBar.className = "route-pill";
+  routeBar.style.display = "none";
+
+  tripMetaStrip.append(dateWrap, routeBar);
+  tripHero.append(tripTitleInput, tripMetaStrip);
+
+  // Fixed-position overflow popover so it never clips inside overflow:hidden ancestors
+  const overflowMenu = document.createElement("div");
+  overflowMenu.className = "overflow-menu";
+  overflowMenu.setAttribute("role", "menu");
+  overflowMenu.style.display = "none";
+
+  const exportPrintItem = document.createElement("button");
+  exportPrintItem.type = "button";
+  exportPrintItem.className = "overflow-item";
+  exportPrintItem.setAttribute("role", "menuitem");
+  exportPrintItem.append(createIcon("export", 14), document.createTextNode("Print / Save PDF"));
+  exportPrintItem.addEventListener("click", () => {
+    closeOverflowMenu();
+    const win = window.open("", "_blank");
+    if (win) {
+      win.document.write(buildPrintableHtml(currentTrip.stops));
+      win.document.close();
+      win.print();
     }
   });
 
-  topMain.append(tripTitleInput, startDateInput);
-
-  const topActions = document.createElement("div");
-  topActions.className = "topbar-actions";
-
-  const presenceBadge = document.createElement("span");
-  presenceBadge.className = "badge";
-  presenceBadge.title = "Connected collaborators";
-  const presenceDot = document.createElement("span");
-  presenceDot.className = "live-dot";
-  const presenceText = document.createElement("span");
-  presenceText.textContent = "Live · 1";
-  presenceBadge.append(presenceDot, presenceText);
-
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.className = "bar-btn accent";
-  copyBtn.append(createIcon("share", 14), document.createTextNode(" Share"));
-  copyBtn.addEventListener("click", async () => {
-    await navigator.clipboard.writeText(location.href);
-    copyBtn.replaceChildren(createIcon("share", 14), document.createTextNode(" Copied!"));
-    setTimeout(() => {
-      copyBtn.replaceChildren(createIcon("share", 14), document.createTextNode(" Share"));
-    }, 1500);
+  const exportMdItem = document.createElement("button");
+  exportMdItem.type = "button";
+  exportMdItem.className = "overflow-item";
+  exportMdItem.setAttribute("role", "menuitem");
+  exportMdItem.append(createIcon("note", 14), document.createTextNode("Download Markdown"));
+  exportMdItem.addEventListener("click", () => {
+    closeOverflowMenu();
+    const blob = new Blob([buildMarkdownPlan(currentTrip.stops)], { type: "text/markdown" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `triplan-${tripId.slice(0, 8)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Downloaded Markdown itinerary");
   });
 
-  const undoBtn = document.createElement("button");
-  undoBtn.type = "button";
-  undoBtn.className = "bar-btn";
-  undoBtn.title = "Undo last change";
-  undoBtn.setAttribute("aria-label", "Undo last change");
-  undoBtn.append(createIcon("undo", 14), document.createTextNode(" Undo"));
-  undoBtn.disabled = true;
-  undoBtn.addEventListener("click", () => {
-    const latest = historyList[0];
-    if (latest) sync?.sendOp({ type: "undo", targetSeq: latest.seq });
-  });
+  const menuDivider = document.createElement("div");
+  menuDivider.className = "overflow-divider";
 
-  const exportBtn = document.createElement("button");
-  exportBtn.type = "button";
-  exportBtn.className = "bar-btn";
-  exportBtn.title = "Export or print trip";
-  exportBtn.setAttribute("aria-label", "Export trip");
-  exportBtn.append(createIcon("export", 14), document.createTextNode(" Export"));
-  exportBtn.addEventListener("click", async () => {
-    const choice = await showChoiceModal("Export trip plan", [
-      { label: "Print / Save PDF", className: "primary", value: "print" },
-      { label: "Download Markdown", value: "md" },
-      { label: "Cancel", value: "cancel" },
-    ]);
-    if (choice === "print") {
-      const win = window.open("", "_blank");
-      if (win) {
-        win.document.write(buildPrintableHtml(currentTrip.stops));
-        win.document.close();
-        win.print();
-      }
-    } else if (choice === "md") {
-      const blob = new Blob([buildMarkdownPlan(currentTrip.stops)], { type: "text/markdown" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `triplan-${tripId.slice(0, 8)}.md`;
-      a.click();
-      URL.revokeObjectURL(url);
-    }
-  });
-
-  const deleteTripBtn = document.createElement("button");
-  deleteTripBtn.type = "button";
-  deleteTripBtn.className = "bar-btn icon-only danger-ghost";
-  deleteTripBtn.title = "Delete trip";
-  deleteTripBtn.setAttribute("aria-label", "Delete trip");
-  deleteTripBtn.appendChild(createIcon("trash", 14));
-  deleteTripBtn.addEventListener("click", async () => {
+  const deleteTripItem = document.createElement("button");
+  deleteTripItem.type = "button";
+  deleteTripItem.className = "overflow-item danger";
+  deleteTripItem.setAttribute("role", "menuitem");
+  deleteTripItem.append(createIcon("trash", 14), document.createTextNode("Delete trip"));
+  deleteTripItem.addEventListener("click", async () => {
+    closeOverflowMenu();
     const choice = await showChoiceModal("Delete this trip permanently for everyone?", [
       { label: "Delete trip", className: "danger", value: "delete" },
       { label: "Cancel", value: "cancel" },
     ]);
     if (choice !== "delete") return;
-    await fetch(`/api/trips/${encodeURIComponent(tripId)}`, { method: "DELETE" });
-    sync?.close();
-    history.pushState(null, "", "/");
-    renderHome();
+    try {
+      const res = await fetch(`/api/trips/${encodeURIComponent(tripId)}`, { method: "DELETE" });
+      if (!res.ok) {
+        showToast("Failed to delete trip", true);
+        return;
+      }
+      sync?.close();
+      history.pushState(null, "", "/");
+      renderHome();
+    } catch {
+      showToast("Network error while deleting trip", true);
+    }
   });
 
-  const mapToggleBtn = document.createElement("button");
-  mapToggleBtn.type = "button";
-  mapToggleBtn.className = "bar-btn desktop-map-toggle";
-  mapToggleBtn.title = mapVisible ? "Hide map" : "Show map";
-  mapToggleBtn.setAttribute("aria-label", mapVisible ? "Hide map" : "Show map");
-  mapToggleBtn.append(createIcon("map", 14), document.createTextNode(mapVisible ? " Hide map" : " Map"));
+  overflowMenu.append(exportPrintItem, exportMdItem, menuDivider, deleteTripItem);
 
-  topActions.append(presenceBadge, undoBtn, exportBtn, mapToggleBtn, copyBtn, deleteTripBtn);
-  topbar.append(topMain, topActions);
+  function closeOverflowMenu() {
+    menuOpen = false;
+    overflowMenu.style.display = "none";
+    moreBtn.setAttribute("aria-expanded", "false");
+  }
 
-  // Paste box
+  moreBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (menuOpen) {
+      closeOverflowMenu();
+      return;
+    }
+    const rect = moreBtn.getBoundingClientRect();
+    overflowMenu.style.display = "flex";
+    overflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
+    const menuHeight = overflowMenu.offsetHeight || 136;
+    if (rect.bottom + 6 + menuHeight > window.innerHeight - 8) {
+      overflowMenu.style.top = "auto";
+      overflowMenu.style.bottom = `${Math.max(8, Math.round(window.innerHeight - rect.top + 6))}px`;
+    } else {
+      overflowMenu.style.bottom = "auto";
+      overflowMenu.style.top = `${Math.round(rect.bottom + 6)}px`;
+    }
+    menuOpen = true;
+    moreBtn.setAttribute("aria-expanded", "true");
+    exportPrintItem.focus();
+  });
+
+  // Quick Capture / Search Pill Command Bar
   const pasteBox = document.createElement("div");
   pasteBox.className = "paste-box";
 
-  const pasteRow = document.createElement("div");
-  pasteRow.className = "paste-row";
+  const capturePill = document.createElement("div");
+  capturePill.className = "capture-pill";
+  const searchIcon = createIcon("search", 15);
+  searchIcon.classList.add("capture-icon");
   const linkInput = document.createElement("input");
   linkInput.type = "text";
-  linkInput.placeholder = "Add link or place...";
+  linkInput.placeholder = "Search a place or paste a Google Maps link…";
+  linkInput.setAttribute("aria-label", "Add Google Maps link or search place");
+  linkInput.setAttribute("autocomplete", "off");
+
   const addBtn = document.createElement("button");
-  addBtn.className = "primary";
+  addBtn.type = "button";
+  addBtn.className = "primary capture-add-btn";
   addBtn.textContent = "Add";
-  pasteRow.append(linkInput, addBtn);
+  capturePill.append(searchIcon, linkInput, addBtn);
 
   const statusEl = document.createElement("div");
   statusEl.className = "status-msg";
 
   const suggestionsEl = document.createElement("div");
   suggestionsEl.className = "search-suggestions";
+  suggestionsEl.setAttribute("role", "listbox");
   suggestionsEl.style.display = "none";
 
   const manualRow = document.createElement("div");
@@ -395,53 +575,34 @@ function renderTrip(tripId: string): void {
   manualRow.style.display = "none";
   const manualInput = document.createElement("input");
   manualInput.type = "text";
-  manualInput.placeholder = "Search place name manually...";
+  manualInput.placeholder = "Search place name manually…";
+  manualInput.setAttribute("aria-label", "Search place name manually");
   const manualBtn = document.createElement("button");
+  manualBtn.type = "button";
   manualBtn.textContent = "Search";
   manualRow.append(manualInput, manualBtn);
 
-  pasteBox.append(pasteRow, suggestionsEl, manualRow, statusEl);
+  pasteBox.append(capturePill, suggestionsEl, manualRow, statusEl);
 
-  const dayBar = document.createElement("div");
-  dayBar.className = "day-bar";
-
-  const dayTitleRow = document.createElement("div");
-  dayTitleRow.className = "day-title-row";
-  const dayTitleInput = document.createElement("input");
-  dayTitleInput.type = "text";
-  dayTitleInput.className = "day-title-input";
-  dayTitleInput.placeholder = "Day title...";
-  dayTitleInput.addEventListener("change", () => {
-    if (activeDay < 1) return;
-    const prev = currentTrip.dayTitles?.[activeDay] ?? "";
-    if (dayTitleInput.value.trim() !== prev) {
-      sync?.sendOp({ type: "setDayTitle", day: activeDay, title: dayTitleInput.value.trim() });
-    }
-  });
-  dayTitleRow.appendChild(dayTitleInput);
-
-  const dayNoteDrawer = document.createElement("div");
-  dayNoteDrawer.className = "day-note-drawer";
-  dayNoteDrawer.style.display = "none";
-
+  // Per-day Whiteboard collapsible tray (only visible when toggled open or in desktop no-map mode)
   const whiteboardPanel = document.createElement("section");
   whiteboardPanel.className = "whiteboard-panel";
+  whiteboardPanel.style.display = "none";
   const whiteboardHeaderEl = document.createElement("div");
   whiteboardHeaderEl.className = "whiteboard-header";
   const whiteboardListEl = document.createElement("div");
   whiteboardListEl.className = "whiteboard-list";
   whiteboardPanel.append(whiteboardHeaderEl, whiteboardListEl);
 
-  const routeBar = document.createElement("div");
-  routeBar.className = "route-bar";
-  routeBar.style.display = "none";
-
+  // 2-sided chronological timeline scroll container
+  const timelineScroll = document.createElement("div");
+  timelineScroll.className = "timeline-scroll";
   const stopListEl = document.createElement("div");
-  stopListEl.className = "stop-list";
+  stopListEl.className = "stop-list timeline-list";
 
   function computeStopAfterId(movedId: string, newIdx: number): string | null {
-    const orderedIds = Array.from(stopListEl.children)
-      .map((el) => (el as HTMLElement).dataset.stopId)
+    const orderedIds = Array.from(stopListEl.querySelectorAll<HTMLElement>("[data-stop-id]"))
+      .map((el) => el.dataset.stopId)
       .filter((id): id is string => Boolean(id));
     if (newIdx > 0) {
       return orderedIds[newIdx - 1] ?? null;
@@ -455,11 +616,13 @@ function renderTrip(tripId: string): void {
     return null;
   }
 
-  Sortable.create(stopListEl, {
+  const stopSortable = Sortable.create(stopListEl, {
     group: "day-items",
     animation: 180,
-    draggable: ".stop-card, .wb-card",
-    handle: ".drag-handle",
+    draggable: ".timeline-row:not(.ghost-row), .wb-card",
+    delay: 180,
+    delayOnTouchOnly: true,
+    touchStartThreshold: 6,
     ghostClass: "sortable-ghost",
     dragClass: "sortable-drag",
     onStart() {
@@ -468,30 +631,34 @@ function renderTrip(tripId: string): void {
     onAdd(evt) {
       isDragging = false;
       const movedId = (evt.item as HTMLElement).dataset.stopId;
-      const newIdx = evt.newIndex ?? 0;
       if (movedId) {
-        const afterId = computeStopAfterId(movedId, newIdx);
-        sync?.sendOp({ type: "updateStop", stopId: movedId, patch: { whiteboard: false } });
-        sync?.sendOp({ type: "moveStop", stopId: movedId, afterId });
+        const rows = Array.from(stopListEl.querySelectorAll<HTMLElement>("[data-stop-id]"));
+        const idx = rows.findIndex((el) => el.dataset.stopId === movedId);
+        const afterId = activeDay === 0 ? undefined : computeStopAfterId(movedId, Math.max(0, idx));
+        queueMicrotask(() => {
+          dispatchOp({ type: "updateStop", stopId: movedId, patch: { whiteboard: false, day: activeDay } });
+          if (afterId !== undefined) {
+            dispatchOp({ type: "moveStop", stopId: movedId, afterId });
+          }
+        });
       }
       if (pendingRender) {
         pendingRender = false;
-        renderWhiteboard();
-        renderStopList();
+        queueMicrotask(() => {
+          renderWhiteboard();
+          renderStopList();
+        });
       }
     },
     onEnd(evt) {
       isDragging = false;
       if (evt.from !== evt.to) return;
-      const oldIdx = evt.oldIndex;
-      const newIdx = evt.newIndex;
-      if (oldIdx !== undefined && newIdx !== undefined && oldIdx !== newIdx) {
-        const orderedIds = Array.from(stopListEl.children)
-          .map((el) => (el as HTMLElement).dataset.stopId)
-          .filter((id): id is string => Boolean(id));
-        const movedId = orderedIds[newIdx];
-        if (movedId) {
-          sync?.sendOp({ type: "moveStop", stopId: movedId, afterId: computeStopAfterId(movedId, newIdx) });
+      const movedId = (evt.item as HTMLElement).dataset.stopId;
+      if (movedId && evt.oldIndex !== evt.newIndex && activeDay !== 0) {
+        const rows = Array.from(stopListEl.querySelectorAll<HTMLElement>("[data-stop-id]"));
+        const idx = rows.findIndex((el) => el.dataset.stopId === movedId);
+        if (idx !== -1) {
+          dispatchOp({ type: "moveStop", stopId: movedId, afterId: computeStopAfterId(movedId, idx) });
         }
       }
       if (pendingRender) {
@@ -502,10 +669,10 @@ function renderTrip(tripId: string): void {
     },
   });
 
-  Sortable.create(whiteboardListEl, {
+  const wbSortable = Sortable.create(whiteboardListEl, {
     group: "day-items",
     animation: 180,
-    draggable: ".wb-card, .stop-card",
+    draggable: ".wb-card, .timeline-row:not(.ghost-row)",
     handle: ".drag-handle",
     ghostClass: "sortable-ghost",
     dragClass: "sortable-drag",
@@ -516,16 +683,32 @@ function renderTrip(tripId: string): void {
       isDragging = false;
       const movedId = (evt.item as HTMLElement).dataset.stopId;
       if (movedId) {
-        sync?.sendOp({ type: "updateStop", stopId: movedId, patch: { whiteboard: true } });
+        queueMicrotask(() => {
+          if (selectedStopId === movedId) closeDetailSheet(false);
+          dispatchOp({ type: "updateStop", stopId: movedId, patch: { whiteboard: true, day: activeDay } });
+        });
       }
       if (pendingRender) {
         pendingRender = false;
-        renderWhiteboard();
-        renderStopList();
+        queueMicrotask(() => {
+          renderWhiteboard();
+          renderStopList();
+        });
       }
     },
-    onEnd() {
+    onEnd(evt) {
       isDragging = false;
+      if (evt.from === evt.to && evt.oldIndex !== evt.newIndex) {
+        const orderedIds = Array.from(whiteboardListEl.querySelectorAll<HTMLElement>("[data-stop-id]"))
+          .map((el) => el.dataset.stopId)
+          .filter((id): id is string => Boolean(id));
+        const movedId = (evt.item as HTMLElement).dataset.stopId;
+        const idx = movedId ? orderedIds.indexOf(movedId) : -1;
+        if (movedId && idx !== -1) {
+          const afterId = idx > 0 ? (orderedIds[idx - 1] ?? null) : null;
+          dispatchOp({ type: "moveStop", stopId: movedId, afterId });
+        }
+      }
       if (pendingRender) {
         pendingRender = false;
         renderWhiteboard();
@@ -534,8 +717,50 @@ function renderTrip(tripId: string): void {
     },
   });
 
-  sidebar.append(topbar, dayBar, dayTitleRow, dayNoteDrawer, pasteBox, whiteboardPanel, routeBar, stopListEl);
+  // Day Bar (Swiss underlined tabs)
+  const dayBar = document.createElement("div");
+  dayBar.className = "day-bar";
 
+  // Day Subtitle (lives cleanly at the top of the scrollable timeline)
+  const dayTitleRow = document.createElement("div");
+  dayTitleRow.className = "day-title-row";
+  const dayTitleInput = document.createElement("input");
+  dayTitleInput.type = "text";
+  dayTitleInput.className = "day-title-input";
+  dayTitleInput.placeholder = "Name this day…";
+  dayTitleInput.setAttribute("aria-label", "Day title");
+  dayTitleInput.addEventListener("change", () => {
+    if (activeDay < 1) return;
+    const prev = currentTrip.dayTitles?.[activeDay] ?? "";
+    if (dayTitleInput.value.trim() !== prev) {
+      dispatchOp({ type: "setDayTitle", day: activeDay, title: dayTitleInput.value.trim() });
+    }
+  });
+  dayTitleRow.appendChild(dayTitleInput);
+
+  // Collapsible Day Note Drawer
+  const dayNoteDrawer = document.createElement("div");
+  dayNoteDrawer.className = "day-note-drawer";
+  dayNoteDrawer.style.display = "none";
+
+  // Timeline axis header (Places | Food & Dining)
+  const timelineAxis = document.createElement("div");
+  timelineAxis.className = "timeline-axis";
+  const axisLeft = document.createElement("span");
+  axisLeft.className = "timeline-axis-label left";
+  axisLeft.textContent = "Places";
+  const axisCenter = document.createElement("span");
+  axisCenter.className = "timeline-axis-dot";
+  axisCenter.setAttribute("aria-hidden", "true");
+  const axisRight = document.createElement("span");
+  axisRight.className = "timeline-axis-label right";
+  axisRight.textContent = "Food & Dining";
+  timelineAxis.append(axisLeft, axisCenter, axisRight);
+
+  timelineScroll.append(dayTitleRow, timelineAxis, stopListEl);
+  sidebar.append(utilityBar, tripHero, dayBar, pasteBox, dayNoteDrawer, whiteboardPanel, timelineScroll);
+
+  // Map Pane
   const mapPane = document.createElement("main");
   mapPane.className = "map-pane";
   const mapEl = document.createElement("div");
@@ -545,18 +770,50 @@ function renderTrip(tripId: string): void {
   mapSummaryChip.style.display = "none";
   mapPane.append(mapEl, mapSummaryChip);
 
+  // Floating Google Maps–style Detail Sheet
+  const detailSheet = document.createElement("aside");
+  detailSheet.className = "detail-sheet";
+  detailSheet.setAttribute("role", "dialog");
+  detailSheet.setAttribute("aria-label", "Stop details");
+  detailSheet.style.display = "none";
+
+  // Floating Toast
+  const toastEl = document.createElement("div");
+  toastEl.className = "toast";
+  toastEl.setAttribute("role", "status");
+  toastEl.setAttribute("aria-live", "polite");
+  toastEl.style.display = "none";
+
+  // Mobile floating toggle
   const mobileToggleBtn = document.createElement("button");
   mobileToggleBtn.type = "button";
   mobileToggleBtn.className = "mobile-view-toggle";
-  mobileToggleBtn.append(createIcon("map", 15), document.createTextNode(" Map"));
+
+  layout.append(sidebar, mapPane, detailSheet, mobileToggleBtn, overflowMenu, toastEl);
+  appEl.appendChild(layout);
+
+  function showToast(text: string, isError = false) {
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    toastEl.textContent = text;
+    toastEl.className = isError ? "toast error" : "toast";
+    toastEl.style.display = "block";
+    toastTimer = window.setTimeout(() => {
+      toastEl.className = "toast";
+      toastEl.style.display = "none";
+    }, 2600);
+  }
+
+  function setInlineError(text: string) {
+    statusEl.textContent = text;
+    statusEl.className = text ? "status-msg error" : "status-msg";
+  }
 
   function updateMapToggleLabels(visible: boolean) {
-    mapToggleBtn.replaceChildren(
-      createIcon("map", 14),
-      document.createTextNode(visible ? " Hide map" : " Map"),
-    );
+    mapToggleBtn.replaceChildren(createIcon("map", 15));
+    mapToggleBtn.classList.toggle("active", visible);
     mapToggleBtn.title = visible ? "Hide map" : "Show map";
     mapToggleBtn.setAttribute("aria-label", visible ? "Hide map" : "Show map");
+    mapToggleBtn.setAttribute("aria-pressed", String(visible));
     mobileToggleBtn.replaceChildren(
       createIcon(visible ? "list" : "map", 15),
       document.createTextNode(visible ? " Itinerary" : " Map"),
@@ -567,13 +824,26 @@ function renderTrip(tripId: string): void {
     if (mapApi) return;
     mapApi = createTripMap(mapEl, {
       onSelectStop(stopId) {
-        activeStopId = stopId;
-        renderStopList();
-        const card = stopListEl.querySelector(`[data-stop-id="${CSS.escape(stopId)}"]`);
-        card?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        openDetailSheet(stopId, { focusSheet: true });
+      },
+      onHoverStop(stopId) {
+        stopListEl.querySelectorAll(".map-hovered").forEach((el) => {
+          el.classList.remove("map-hovered");
+        });
+        if (stopId) {
+          stopListEl
+            .querySelector(`[data-stop-id="${CSS.escape(stopId)}"]`)
+            ?.classList.add("map-hovered");
+        }
+      },
+      onMapClick() {
+        if (selectedStopId && window.innerWidth > 900) {
+          closeDetailSheet(true);
+        }
       },
       onDragPin(stopId, lat, lng) {
-        sync?.sendOp({ type: "updateStop", stopId, patch: { lat, lng, approximate: false } });
+        dispatchOp({ type: "updateStop", stopId, patch: { lat, lng, approximate: false } });
+        showToast("Pin position updated");
       },
     });
   }
@@ -582,22 +852,34 @@ function renderTrip(tripId: string): void {
     mapVisible = visible;
     layout.classList.toggle("map-hidden", !visible);
     sidebar.classList.toggle("sheet-peek", visible);
-    sidebar.classList.toggle("sheet-expanded", !visible);
     updateMapToggleLabels(visible);
 
     if (visible) {
       ensureMapInitialized();
       const stops = getDayStops();
-      mapApi?.renderStops(stops);
-      refreshRoute(stops);
+      mapApi?.renderStops(stops, { paddingLeftPx: getSidebarPaddingLeft() });
+      mapApi?.setActiveStop(selectedStopId);
+      refreshRoute(stops, { forceApply: true });
       renderWhiteboard();
-      setTimeout(() => {
+      if (mapResizeTimer !== null) clearTimeout(mapResizeTimer);
+      mapResizeTimer = window.setTimeout(() => {
+        mapResizeTimer = null;
         mapApi?.invalidateSize();
-        if (focusStopId) mapApi?.focusStop(focusStopId);
-      }, 260);
+        if (focusStopId) {
+          mapApi?.focusStop(focusStopId, { offsetLeftPx: getFocusOffsetLeft() });
+        }
+      }, 240);
     } else {
+      if (mapResizeTimer !== null) {
+        clearTimeout(mapResizeTimer);
+        mapResizeTimer = null;
+      }
       routeAbort?.abort();
-      currentRouteLegs = [];
+      if (routeDebounceTimer !== null) {
+        clearTimeout(routeDebounceTimer);
+        routeDebounceTimer = null;
+      }
+      lastRouteKey = "";
       routeBar.style.display = "none";
       routeBar.innerHTML = "";
       mapSummaryChip.style.display = "none";
@@ -606,17 +888,17 @@ function renderTrip(tripId: string): void {
     }
   }
 
-  mapToggleBtn.addEventListener("click", () => {
-    setMapVisible(!mapVisible);
-  });
-
-  mobileToggleBtn.addEventListener("click", () => {
-    setMapVisible(!mapVisible);
-  });
+  mapToggleBtn.addEventListener("click", () => setMapVisible(!mapVisible));
+  mobileToggleBtn.addEventListener("click", () => setMapVisible(!mapVisible));
 
   let sheetDragStartY: number | null = null;
   sheetHandle.addEventListener("pointerdown", (e) => {
     sheetDragStartY = e.clientY;
+    try {
+      sheetHandle.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unsupported
+    }
   });
   sheetHandle.addEventListener("pointerup", (e) => {
     if (sheetDragStartY === null) return;
@@ -628,22 +910,107 @@ function renderTrip(tripId: string): void {
       setMapVisible(dy > 0);
     }
   });
+  sheetHandle.addEventListener("pointercancel", () => {
+    sheetDragStartY = null;
+  });
 
-  layout.append(sidebar, mapPane, mobileToggleBtn);
-  appEl.appendChild(layout);
-  updateMapToggleLabels(false);
-
-  function setStatus(text: string, isError = false) {
-    statusEl.textContent = text;
-    statusEl.className = isError ? "status-msg error" : "status-msg";
+  updateMapToggleLabels(mapVisible);
+  if (mapVisible) {
+    ensureMapInitialized();
   }
 
+  // Optimistic dispatcher (only mutates local state if WebSocket actually accepted the send)
+  function dispatchOp(op: Operation): boolean {
+    if (!sync?.sendOp(op)) return false;
+    currentTrip = applyOpLocally(currentTrip, op);
+    const dayCount = getDayCount();
+    if (activeDay > dayCount) activeDay = dayCount;
+    syncDayView({ preserveFocus: true });
+    return true;
+  }
+
+  // Global keyboard & click handlers
+  const onGlobalKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      if (menuOpen) {
+        closeOverflowMenu();
+        moreBtn.focus();
+        return;
+      }
+      if (selectedStopId) {
+        closeDetailSheet(true);
+        return;
+      }
+    }
+    const target = e.target as HTMLElement | null;
+    const isTyping =
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      target?.isContentEditable;
+    if (!isTyping && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+      if (historyList.length > 0 && !undoInFlight) {
+        e.preventDefault();
+        triggerUndo();
+      }
+    }
+  };
+
+  const onGlobalClick = (e: MouseEvent) => {
+    const node = e.target as Node;
+    if (menuOpen && !overflowMenu.contains(node) && !moreBtn.contains(node)) {
+      closeOverflowMenu();
+    }
+    if (suggestionsEl.style.display !== "none" && !pasteBox.contains(node)) {
+      hideSuggestions();
+    }
+  };
+
+  window.addEventListener("keydown", onGlobalKeyDown);
+  document.addEventListener("click", onGlobalClick);
+
+  // Search & Autocomplete
   let searchTimer: number | null = null;
   let searchAbort: AbortController | null = null;
+  let activeSuggestionIdx = -1;
 
   function hideSuggestions() {
+    if (searchTimer !== null) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    searchAbort?.abort();
+    searchAbort = null;
     suggestionsEl.innerHTML = "";
     suggestionsEl.style.display = "none";
+    activeSuggestionIdx = -1;
+  }
+
+  activeCleanup = () => {
+    window.removeEventListener("keydown", onGlobalKeyDown);
+    document.removeEventListener("click", onGlobalClick);
+    stopSortable.destroy();
+    wbSortable.destroy();
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    if (routeDebounceTimer !== null) clearTimeout(routeDebounceTimer);
+    if (toastTimer !== null) clearTimeout(toastTimer);
+    if (mapResizeTimer !== null) clearTimeout(mapResizeTimer);
+    if (highlightTimer !== null) clearTimeout(highlightTimer);
+    searchAbort?.abort();
+    routeAbort?.abort();
+    mapApi?.destroy();
+    sync?.close();
+  };
+
+  function updateSuggestionHighlight() {
+    const items = Array.from(suggestionsEl.querySelectorAll<HTMLButtonElement>(".suggestion-item"));
+    items.forEach((btn, idx) => {
+      btn.classList.toggle("active", idx === activeSuggestionIdx);
+      btn.setAttribute("aria-selected", String(idx === activeSuggestionIdx));
+    });
+    if (activeSuggestionIdx >= 0 && items[activeSuggestionIdx]) {
+      items[activeSuggestionIdx]?.scrollIntoView({ block: "nearest" });
+    }
   }
 
   async function searchPlaces(query: string, signal?: AbortSignal): Promise<GeoResult[]> {
@@ -665,7 +1032,7 @@ function renderTrip(tripId: string): void {
   function addUnpinnedStop(name: string) {
     const clean = name.trim();
     if (!clean) return;
-    sync?.sendOp({
+    dispatchOp({
       type: "addStop",
       stop: {
         id: crypto.randomUUID(),
@@ -680,7 +1047,8 @@ function renderTrip(tripId: string): void {
     });
     linkInput.value = "";
     hideSuggestions();
-    setStatus("Added item (no map pin)");
+    setInlineError("");
+    showToast(`Added "${clean}"`);
   }
 
   function addGeoResult(geo: GeoResult, customName?: string) {
@@ -695,15 +1063,17 @@ function renderTrip(tripId: string): void {
       approximate: true,
       day: activeDay,
     };
-    sync?.sendOp({ type: "addStop", stop });
+    dispatchOp({ type: "addStop", stop });
     linkInput.value = "";
     hideSuggestions();
-    setStatus("Added approximate pin — drag it if needed");
+    setInlineError("");
+    showToast(`Added "${shortName}" — drag pin to adjust`);
   }
 
   linkInput.addEventListener("input", () => {
     if (searchTimer !== null) clearTimeout(searchTimer);
     searchAbort?.abort();
+    activeSuggestionIdx = -1;
 
     const q = linkInput.value.trim();
     if (q.length < 2 || extractGoogleMapsUrl(q)) {
@@ -711,15 +1081,25 @@ function renderTrip(tripId: string): void {
       return;
     }
 
+    suggestionsEl.innerHTML = "";
+    const loading = document.createElement("div");
+    loading.className = "suggestion-loading";
+    loading.textContent = "Searching places…";
+    suggestionsEl.appendChild(loading);
+    suggestionsEl.style.display = "flex";
+
     searchTimer = window.setTimeout(async () => {
       searchAbort = new AbortController();
       const results = await searchPlaces(q, searchAbort.signal);
       if (linkInput.value.trim() !== q) return;
       suggestionsEl.innerHTML = "";
+      activeSuggestionIdx = -1;
       for (const item of results) {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "suggestion-item";
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", "false");
         btn.textContent = item.name;
         btn.addEventListener("click", () => addGeoResult(item));
         suggestionsEl.appendChild(btn);
@@ -727,18 +1107,22 @@ function renderTrip(tripId: string): void {
       const noPinBtn = document.createElement("button");
       noPinBtn.type = "button";
       noPinBtn.className = "suggestion-item unpinned-opt";
+      noPinBtn.setAttribute("role", "option");
+      noPinBtn.setAttribute("aria-selected", "false");
       noPinBtn.textContent = `+ Add "${q}" without map pin`;
       noPinBtn.addEventListener("click", () => addUnpinnedStop(q));
       suggestionsEl.appendChild(noPinBtn);
       suggestionsEl.style.display = "flex";
-    }, 450);
+    }, 250);
   });
 
   async function resolveAndAdd(rawText: string) {
+    if (addBtn.disabled) return;
     const trimmed = rawText.trim();
     if (!trimmed) return;
     hideSuggestions();
     manualRow.style.display = "none";
+    setInlineError("");
 
     const extractedUrl = extractGoogleMapsUrl(trimmed);
     if (!extractedUrl) {
@@ -748,14 +1132,15 @@ function renderTrip(tripId: string): void {
 
     if (!isGoogleMapsUrl(extractedUrl)) {
       addBtn.disabled = true;
-      setStatus("Fetching link preview...");
+      showToast("Fetching link preview…");
       try {
         const res = await fetch(`/api/link-preview?url=${encodeURIComponent(extractedUrl)}`);
         const data = (await res.json()) as LinkPreviewData & { error?: string };
         const fallbackTitle = new URL(extractedUrl).hostname.replace(/^www\./, "");
-        const preview: LinkPreviewData = res.ok && data.title
-          ? data
-          : { url: extractedUrl, title: fallbackTitle, siteName: fallbackTitle };
+        const preview: LinkPreviewData =
+          res.ok && data.title
+            ? data
+            : { url: extractedUrl, title: fallbackTitle, siteName: fallbackTitle };
         linkPreviewCache.set(extractedUrl, preview);
         const stop: Stop = {
           id: crypto.randomUUID(),
@@ -770,11 +1155,12 @@ function renderTrip(tripId: string): void {
           linkUrl: preview.url,
           ...(preview.image ? { previewImage: preview.image } : {}),
         };
-        sync?.sendOp({ type: "addStop", stop });
+        whiteboardCollapsed = false;
+        dispatchOp({ type: "addStop", stop });
         linkInput.value = "";
-        setStatus("Added link preview");
+        showToast("Saved link to whiteboard");
       } catch {
-        setStatus("Could not load link preview", true);
+        setInlineError("Could not load link preview. Check the URL and try again.");
       } finally {
         addBtn.disabled = false;
       }
@@ -782,7 +1168,7 @@ function renderTrip(tripId: string): void {
     }
 
     addBtn.disabled = true;
-    setStatus("Resolving link...");
+    showToast("Resolving Maps link…");
 
     try {
       const res = await fetch("/api/resolve", {
@@ -798,40 +1184,41 @@ function renderTrip(tripId: string): void {
       };
 
       if (!res.ok || !data.stops) {
-        setStatus(data.error ?? "Could not read link. Try searching by name below.", true);
+        setInlineError(data.error ?? "Could not read link. Try searching by place name below.");
         manualInput.value = trimmed.startsWith("http") ? "" : trimmed;
         manualRow.style.display = "flex";
         return;
       }
 
-      const stopsToAdd: Stop[] = [];
-      for (const raw of data.stops) {
-        let lat = raw.lat;
-        let lng = raw.lng;
-        let approximate = false;
-        if (lat === null || lng === null) {
-          const geo = await geocodeName(raw.name);
-          if (geo) {
-            lat = geo.lat;
-            lng = geo.lng;
-            approximate = true;
+      const sourceUrl = data.kind === "place" ? (extractGoogleMapsUrl(trimmed) ?? data.url) : undefined;
+      // Parallel geocoding for multi-stop links missing coordinates
+      const stopsToAdd: Stop[] = await Promise.all(
+        data.stops.map(async (raw) => {
+          let lat = raw.lat;
+          let lng = raw.lng;
+          let approximate = false;
+          if (lat === null || lng === null) {
+            const geo = await geocodeName(raw.name);
+            if (geo) {
+              lat = geo.lat;
+              lng = geo.lng;
+              approximate = true;
+            }
           }
-        }
-        const sourceUrl = data.kind === "place" ? (extractGoogleMapsUrl(trimmed) ?? data.url) : undefined;
-        const stop: Stop = {
-          id: crypto.randomUUID(),
-          name: raw.name,
-          description: "",
-          note: "",
-          lat,
-          lng,
-          approximate,
-          day: activeDay,
-          ...(raw.placeId ? { placeId: raw.placeId } : {}),
-          ...(sourceUrl ? { sourceUrl } : {}),
-        };
-        stopsToAdd.push(stop);
-      }
+          return {
+            id: crypto.randomUUID(),
+            name: raw.name,
+            description: "",
+            note: "",
+            lat,
+            lng,
+            approximate,
+            day: activeDay,
+            ...(raw.placeId ? { placeId: raw.placeId } : {}),
+            ...(sourceUrl ? { sourceUrl } : {}),
+          };
+        }),
+      );
 
       if (data.kind === "dir" && currentTrip.stops.length > 0) {
         const action = await showChoiceModal(
@@ -842,14 +1229,11 @@ function renderTrip(tripId: string): void {
             { label: "Cancel", value: "cancel" },
           ],
         );
-        if (action === "cancel") {
-          setStatus("");
-          return;
-        }
+        if (action === "cancel") return;
         if (action === "replace") {
-          sync?.sendOp({ type: "replaceTrip", stops: stopsToAdd });
+          dispatchOp({ type: "replaceTrip", stops: stopsToAdd });
           linkInput.value = "";
-          setStatus(`Replaced trip with ${stopsToAdd.length} stops`);
+          showToast(`Replaced trip with ${stopsToAdd.length} stops`);
           return;
         }
       }
@@ -863,14 +1247,14 @@ function renderTrip(tripId: string): void {
           ]);
           if (choice !== "add") continue;
         }
-        sync?.sendOp({ type: "addStop", stop });
+        dispatchOp({ type: "addStop", stop });
         added++;
       }
 
       linkInput.value = "";
-      setStatus(added > 0 ? `Added ${added} stop${added > 1 ? "s" : ""}` : "Skipped duplicate");
+      showToast(added > 0 ? `Added ${added} stop${added > 1 ? "s" : ""}` : "Skipped duplicate");
     } catch {
-      setStatus("Network error while resolving link", true);
+      setInlineError("Network error while resolving link. Please try again.");
     } finally {
       addBtn.disabled = false;
     }
@@ -878,22 +1262,44 @@ function renderTrip(tripId: string): void {
 
   addBtn.addEventListener("click", () => resolveAndAdd(linkInput.value));
   linkInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") resolveAndAdd(linkInput.value);
-    if (e.key === "Escape") hideSuggestions();
+    const items = Array.from(suggestionsEl.querySelectorAll<HTMLButtonElement>(".suggestion-item"));
+    if (e.key === "ArrowDown" && suggestionsEl.style.display !== "none" && items.length > 0) {
+      e.preventDefault();
+      activeSuggestionIdx = (activeSuggestionIdx + 1) % items.length;
+      updateSuggestionHighlight();
+      return;
+    }
+    if (e.key === "ArrowUp" && suggestionsEl.style.display !== "none" && items.length > 0) {
+      e.preventDefault();
+      activeSuggestionIdx = activeSuggestionIdx <= 0 ? items.length - 1 : activeSuggestionIdx - 1;
+      updateSuggestionHighlight();
+      return;
+    }
+    if (e.key === "Enter") {
+      if (activeSuggestionIdx >= 0 && items[activeSuggestionIdx]) {
+        e.preventDefault();
+        items[activeSuggestionIdx]?.click();
+        return;
+      }
+      resolveAndAdd(linkInput.value);
+      return;
+    }
+    if (e.key === "Escape") {
+      hideSuggestions();
+    }
   });
 
   manualBtn.addEventListener("click", async () => {
     const q = manualInput.value.trim();
     if (!q) return;
     manualBtn.disabled = true;
-    setStatus("Searching...");
     const geo = await geocodeName(q);
     manualBtn.disabled = false;
     if (!geo) {
-      setStatus("No place found for that query", true);
+      setInlineError("No place found for that name. Try a city or landmark.");
       return;
     }
-    sync?.sendOp({
+    dispatchOp({
       type: "addStop",
       stop: {
         id: crypto.randomUUID(),
@@ -908,118 +1314,200 @@ function renderTrip(tripId: string): void {
     });
     manualInput.value = "";
     manualRow.style.display = "none";
-    setStatus("Added approximate pin — drag it if needed");
+    setInlineError("");
+    showToast(`Added "${q}" — drag pin to adjust`);
   });
 
-  async function refreshRoute(stops: Stop[]) {
+  // Smart Route Caching & Diffing
+  function getRouteKey(stops: Stop[]): string {
+    return stops
+      .filter((s): s is Stop & { lat: number; lng: number } => s.lat !== null && s.lng !== null)
+      .map((s) => `${s.lat.toFixed(5)},${s.lng.toFixed(5)}`)
+      .join("|");
+  }
+
+  function applyRouteData(data: RouteResult, stops: Stop[]) {
+    mapApi?.renderRoute(data.path);
+    const mins = Math.round(data.durationSeconds / 60);
+    routeBar.style.display = "flex";
+    routeBar.innerHTML = "";
+    const summary = document.createElement("span");
+    summary.className = "route-summary-text";
+    summary.append(createIcon("route", 12), document.createTextNode(`~${mins} min`));
+    routeBar.append(summary);
+
+    const dayLabel = activeDay === 0 ? "Ideas" : `Day ${activeDay}`;
+    mapSummaryChip.textContent = `${dayLabel} · ${stops.length} stops · ~${mins} min`;
+    mapSummaryChip.style.display = mapVisible ? "flex" : "none";
+  }
+
+  function refreshRoute(stops: Stop[], opts?: { forceApply?: boolean }) {
     const routed = stops.filter(
       (s): s is Stop & { lat: number; lng: number } => s.lat !== null && s.lng !== null,
     );
-    if (routed.length < 2) {
+
+    if (activeDay === 0 || routed.length < 2) {
+      if (routeDebounceTimer !== null) {
+        clearTimeout(routeDebounceTimer);
+        routeDebounceTimer = null;
+      }
+      routeAbort?.abort();
+      lastRouteKey = "";
       mapApi?.renderRoute([]);
-      currentRouteLegs = [];
       routeBar.style.display = "none";
       routeBar.innerHTML = "";
       if (stops.length > 0 && mapVisible) {
-        const dayLabel = activeDay === 0 ? "Ideas" : `Day ${activeDay}`;
-        mapSummaryChip.textContent = `${dayLabel} · ${stops.length} stop${stops.length === 1 ? "" : "s"}`;
+        mapSummaryChip.textContent =
+          activeDay === 0
+            ? `Ideas · ${stops.length} saved`
+            : `Day ${activeDay} · ${stops.length} stop${stops.length === 1 ? "" : "s"}`;
         mapSummaryChip.style.display = "flex";
       } else {
         mapSummaryChip.style.display = "none";
       }
-      renderStopList();
       return;
     }
 
-    routeAbort?.abort();
-    routeAbort = new AbortController();
-    routeBar.style.display = "flex";
-    routeBar.textContent = "Calculating driving route...";
-
-    try {
-      const res = await fetch("/api/route", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stops: routed.map((s) => ({ lat: s.lat, lng: s.lng })) }),
-        signal: routeAbort.signal,
-      });
-      const data = (await res.json()) as RouteResult & { error?: string };
-      if (!res.ok || !data.path) {
-        mapApi?.renderRoute([]);
-        currentRouteLegs = [];
-        routeBar.textContent = data.error ?? "Could not calculate driving route (pins kept).";
-        renderStopList();
-        return;
-      }
-      mapApi?.renderRoute(data.path);
-      currentRouteLegs = data.legs ?? [];
-      const km = (data.distanceMeters / 1000).toFixed(1);
-      const mins = Math.round(data.durationSeconds / 60);
-      routeBar.innerHTML = "";
-      const summary = document.createElement("span");
-      summary.className = "route-summary-text";
-      summary.append(createIcon("route", 14), document.createTextNode(` ${km} km · ~${mins} min`));
-      routeBar.append(summary);
-      const dayLabel = activeDay === 0 ? "Ideas" : `Day ${activeDay}`;
-      mapSummaryChip.textContent = `${dayLabel} · ${stops.length} stops · ~${mins} min · ${km} km`;
-      mapSummaryChip.style.display = mapVisible ? "flex" : "none";
-      renderStopList();
-    } catch (err) {
-      if ((err as { name?: string }).name === "AbortError") return;
-      mapApi?.renderRoute([]);
-      currentRouteLegs = [];
-      routeBar.textContent = "Routing service unavailable (pins kept).";
+    const key = getRouteKey(routed);
+    if (!opts?.forceApply && key === lastRouteKey) {
+      return;
     }
+    lastRouteKey = key;
+
+    const cached = routeCache.get(key);
+    if (cached) {
+      applyRouteData(cached, stops);
+      return;
+    }
+
+    if (routeDebounceTimer !== null) clearTimeout(routeDebounceTimer);
+    routeAbort?.abort();
+
+    routeBar.style.display = "flex";
+    routeBar.textContent = "Calculating driving route…";
+
+    routeDebounceTimer = window.setTimeout(async () => {
+      routeDebounceTimer = null;
+      routeAbort = new AbortController();
+      try {
+        const res = await fetch("/api/route", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ stops: routed.map((s) => ({ lat: s.lat, lng: s.lng })) }),
+          signal: routeAbort.signal,
+        });
+        const data = (await res.json()) as RouteResult & { error?: string };
+        if (!res.ok || !data.path) {
+          mapApi?.renderRoute([]);
+          routeBar.textContent = data.error ?? "Route unavailable (pins kept)";
+          return;
+        }
+        if (routeCache.size >= 50) {
+          const oldestKey = routeCache.keys().next().value;
+          if (oldestKey !== undefined) routeCache.delete(oldestKey);
+        }
+        routeCache.set(key, data);
+        if (key === lastRouteKey) {
+          applyRouteData(data, getDayStops());
+        }
+      } catch (err) {
+        if ((err as { name?: string }).name === "AbortError") return;
+        mapApi?.renderRoute([]);
+        routeBar.textContent = "Routing unavailable (pins kept)";
+      }
+    }, 150);
   }
 
-  function ensurePhotosLoaded(stop: Stop, container: HTMLElement) {
+  // Photos & Link Previews
+  function ensurePhotosLoaded(stop: Stop, heroEl: HTMLElement, mediaEl: HTMLElement) {
     const key = `${stop.name.toLowerCase()}|${stop.lat ?? ""}|${stop.lng ?? ""}`;
-    const renderStrip = (items: PlacePhoto[]) => {
-      container.innerHTML = "";
-      if (items.length === 0) {
-        container.style.display = "none";
+    const renderHero = (items: PlacePhoto[]) => {
+      mediaEl.innerHTML = "";
+      const list = items.slice(0, 3);
+      if (list.length === 0) {
+        mediaEl.style.display = "none";
+        heroEl.classList.remove("has-photo");
         return;
       }
-      container.style.display = "flex";
-      for (const item of items.slice(0, 3)) {
-        const img = document.createElement("img");
-        img.src = item.url;
-        img.alt = item.caption ?? stop.name;
-        img.loading = "lazy";
-        img.className = "stop-photo-thumb";
-        container.appendChild(img);
+      heroEl.classList.add("has-photo");
+      mediaEl.style.display = "block";
+      let activeIdx = 0;
+
+      const img = document.createElement("img");
+      img.className = "detail-hero-img";
+      const firstUrl = list[0]?.url ?? "";
+      img.src = isSafeHttpUrl(firstUrl) ? firstUrl : "";
+      img.alt = list[0]?.caption ?? stop.name;
+      img.loading = "eager";
+      mediaEl.appendChild(img);
+
+      const scrim = document.createElement("div");
+      scrim.className = "detail-hero-scrim";
+      mediaEl.appendChild(scrim);
+
+      if (list.length > 1) {
+        const dots = document.createElement("div");
+        dots.className = "detail-hero-dots";
+        const dotBtns: HTMLButtonElement[] = [];
+
+        const showPhoto = (nextIdx: number) => {
+          activeIdx = (nextIdx + list.length) % list.length;
+          const item = list[activeIdx];
+          if (!item) return;
+          img.src = item.url;
+          img.alt = item.caption ?? stop.name;
+          dotBtns.forEach((b, i) => b.classList.toggle("active", i === activeIdx));
+        };
+
+        img.style.cursor = "pointer";
+        img.title = "Click for next photo";
+        img.addEventListener("click", () => showPhoto(activeIdx + 1));
+
+        list.forEach((_, i) => {
+          const dot = document.createElement("button");
+          dot.type = "button";
+          dot.className = i === 0 ? "detail-hero-dot active" : "detail-hero-dot";
+          dot.setAttribute("aria-label", `Photo ${i + 1} of ${list.length}`);
+          dot.addEventListener("click", (e) => {
+            e.stopPropagation();
+            showPhoto(i);
+          });
+          dotBtns.push(dot);
+          dots.appendChild(dot);
+        });
+        mediaEl.appendChild(dots);
       }
     };
 
     if (stop.previewImage) {
-      renderStrip([{ url: stop.previewImage, caption: stop.name }]);
+      renderHero([{ url: stop.previewImage, caption: stop.name }]);
       return;
     }
     if (stop.linkUrl || stop.lat === null || stop.lng === null) {
-      container.style.display = "none";
+      mediaEl.style.display = "none";
+      heroEl.classList.remove("has-photo");
       return;
     }
 
     const cached = photoCache.get(key);
     if (cached) {
-      renderStrip(cached);
+      renderHero(cached);
       return;
     }
-    container.style.display = "none";
+    mediaEl.style.display = "none";
+    heroEl.classList.remove("has-photo");
     if (photoInflight.has(key)) return;
     photoInflight.add(key);
 
     const params = new URLSearchParams({ name: stop.name });
-    if (stop.lat !== null && stop.lng !== null) {
-      params.set("lat", String(stop.lat));
-      params.set("lng", String(stop.lng));
-    }
+    params.set("lat", String(stop.lat));
+    params.set("lng", String(stop.lng));
     fetch(`/api/photos?${params.toString()}`)
       .then((r) => (r.ok ? r.json() : { photos: [] }))
       .then((data: { photos?: PlacePhoto[] }) => {
         const list = Array.isArray(data.photos) ? data.photos : [];
         photoCache.set(key, list);
-        renderStrip(list);
+        if (selectedStopId === stop.id) renderHero(list);
       })
       .catch(() => {
         photoCache.set(key, []);
@@ -1033,7 +1521,7 @@ function renderTrip(tripId: string): void {
     const renderCard = (p: LinkPreviewData) => {
       container.innerHTML = "";
       container.style.display = "flex";
-      if (p.image) {
+      if (p.image && isSafeHttpUrl(p.image)) {
         const img = document.createElement("img");
         img.src = p.image;
         img.alt = p.title;
@@ -1079,6 +1567,7 @@ function renderTrip(tripId: string): void {
       });
   }
 
+  // Day Tabs & Day Note Drawer
   function formatDayTabLabel(d: number): string {
     if (d === 0) {
       const count = getDayStops(0).length;
@@ -1096,7 +1585,13 @@ function renderTrip(tripId: string): void {
     return count > 0 ? `Day ${d}${dateSuffix} (${count})` : `Day ${d}${dateSuffix}`;
   }
 
-  const DAY_COLORS = ["#C84331", "#1E6B7B", "#B45309", "#2E7D5B", "#3B5B8C", "#8C4A6B"];
+  function switchDay(nextDay: number) {
+    if (activeDay === nextDay) return;
+    activeDay = nextDay;
+    lastRouteKey = "";
+    if (selectedStopId) closeDetailSheet(false);
+    syncDayView({ fitMap: true });
+  }
 
   function renderDayTabs() {
     dayBar.innerHTML = "";
@@ -1110,12 +1605,7 @@ function renderTrip(tripId: string): void {
     ideasBtn.type = "button";
     ideasBtn.className = activeDay === 0 ? "day-tab active" : "day-tab";
     ideasBtn.textContent = formatDayTabLabel(0);
-    ideasBtn.addEventListener("click", () => {
-      if (activeDay === 0) return;
-      activeDay = 0;
-      currentRouteLegs = [];
-      syncDayView();
-    });
+    ideasBtn.addEventListener("click", () => switchDay(0));
     tabsWrap.appendChild(ideasBtn);
 
     for (let d = 1; d <= dayCount; d++) {
@@ -1124,24 +1614,23 @@ function renderTrip(tripId: string): void {
       btn.className = d === activeDay ? "day-tab active" : "day-tab";
       const dot = document.createElement("span");
       dot.className = "day-dot";
-      dot.style.background = DAY_COLORS[(d - 1) % DAY_COLORS.length] ?? "#1E6B7B";
+      dot.style.background = DAY_COLORS[(d - 1) % DAY_COLORS.length] ?? "#ffffff";
       btn.append(dot, document.createTextNode(formatDayTabLabel(d)));
-      btn.addEventListener("click", () => {
-        if (activeDay === d) return;
-        activeDay = d;
-        currentRouteLegs = [];
-        syncDayView();
-      });
+      btn.addEventListener("click", () => switchDay(d));
       tabsWrap.appendChild(btn);
     }
 
     const addDayBtn = document.createElement("button");
     addDayBtn.type = "button";
     addDayBtn.className = "day-tab add-day-btn";
-    addDayBtn.append(createIcon("plus", 13), document.createTextNode(" Day"));
+    addDayBtn.append(createIcon("plus", 13), document.createTextNode("Day"));
     addDayBtn.addEventListener("click", () => {
-      pendingSelectNewDay = true;
-      sync?.sendOp({ type: "addDay" });
+      if (dispatchOp({ type: "addDay" })) {
+        activeDay = getDayCount();
+        lastRouteKey = "";
+        if (selectedStopId) closeDetailSheet(false);
+        syncDayView({ fitMap: true });
+      }
     });
     tabsWrap.appendChild(addDayBtn);
 
@@ -1150,9 +1639,10 @@ function renderTrip(tripId: string): void {
 
     const sortTimeBtn = document.createElement("button");
     sortTimeBtn.type = "button";
-    sortTimeBtn.className = "day-note-toggle";
+    sortTimeBtn.className = "day-action-btn";
     sortTimeBtn.title = "Sort stops by time";
-    sortTimeBtn.append(createIcon("sort", 13), document.createTextNode(" Sort"));
+    sortTimeBtn.style.display = activeDay === 0 ? "none" : "";
+    sortTimeBtn.append(createIcon("sort", 13), document.createTextNode("Sort"));
     sortTimeBtn.disabled = getDayStops(activeDay).length < 2;
     sortTimeBtn.addEventListener("click", () => {
       const dayStops = getDayStops(activeDay);
@@ -1165,89 +1655,114 @@ function renderTrip(tripId: string): void {
       const nextStops = currentTrip.stops.map((s) =>
         !isWhiteboardStop(s) && (s.day ?? 1) === activeDay ? (sortedDay[cursor++] ?? s) : s,
       );
-      sync?.sendOp({ type: "replaceTrip", stops: nextStops });
+      dispatchOp({ type: "replaceTrip", stops: nextStops });
+      showToast("Sorted stops by time");
     });
 
-    const expandAllBtn = document.createElement("button");
-    expandAllBtn.type = "button";
-    expandAllBtn.className = expandAllStops ? "day-note-toggle active" : "day-note-toggle";
-    expandAllBtn.title = expandAllStops ? "Collapse all stops" : "Expand all stops";
-    expandAllBtn.append(
-      createIcon(expandAllStops ? "chevronUp" : "chevronDown", 13),
-      document.createTextNode(expandAllStops ? " Collapse" : " Expand"),
-    );
-    expandAllBtn.disabled = getDayStops(activeDay).length === 0;
-    expandAllBtn.addEventListener("click", () => {
-      expandAllStops = !expandAllStops;
-      if (!expandAllStops) expandedStopId = null;
+    const hasNote = Boolean(currentTrip.dayNotes?.[activeDay]?.trim());
+    const noteToggleBtn = document.createElement("button");
+    noteToggleBtn.type = "button";
+    noteToggleBtn.className = dayNoteOpen ? "day-action-btn active" : "day-action-btn";
+    noteToggleBtn.title = dayNoteOpen ? "Hide day note" : "Day note";
+    noteToggleBtn.setAttribute("aria-expanded", String(dayNoteOpen));
+    noteToggleBtn.style.display = activeDay === 0 ? "none" : "";
+    noteToggleBtn.append(createIcon("note", 13), document.createTextNode("Note"));
+    if (hasNote) {
+      const indicator = document.createElement("span");
+      indicator.className = "note-indicator-dot";
+      indicator.setAttribute("aria-hidden", "true");
+      noteToggleBtn.appendChild(indicator);
+    }
+    noteToggleBtn.addEventListener("click", () => {
+      dayNoteOpen = !dayNoteOpen;
       renderDayTabs();
-      renderStopList();
+      renderDayNoteDrawer();
+      if (dayNoteOpen) {
+        dayNoteDrawer.querySelector("textarea")?.focus();
+      }
+    });
+
+    const wbItemsCount = getWhiteboardStops(activeDay).length;
+    const isDesktopTwoCol = !mapVisible && window.innerWidth > 900;
+    const boardOpen = isDesktopTwoCol || !whiteboardCollapsed;
+    const boardToggleBtn = document.createElement("button");
+    boardToggleBtn.type = "button";
+    boardToggleBtn.className = boardOpen && !isDesktopTwoCol ? "day-action-btn active" : "day-action-btn";
+    boardToggleBtn.title = "Toggle day whiteboard scratchpad";
+    boardToggleBtn.setAttribute("aria-expanded", String(boardOpen));
+    boardToggleBtn.style.display = isDesktopTwoCol ? "none" : "";
+    boardToggleBtn.append(document.createTextNode(wbItemsCount > 0 ? `Board ${wbItemsCount}` : "Board"));
+    boardToggleBtn.addEventListener("click", () => {
+      whiteboardCollapsed = !whiteboardCollapsed;
+      renderDayTabs();
+      renderWhiteboard();
     });
 
     const delDayBtn = document.createElement("button");
     delDayBtn.type = "button";
-    delDayBtn.className = "day-delete-btn danger";
+    delDayBtn.className = "day-action-btn icon-only danger";
     delDayBtn.title = `Delete Day ${activeDay}`;
     delDayBtn.setAttribute("aria-label", `Delete Day ${activeDay}`);
-    delDayBtn.appendChild(createIcon("trash", 13));
     delDayBtn.style.display = activeDay === 0 ? "none" : "";
+    delDayBtn.append(createIcon("trash", 13));
     delDayBtn.addEventListener("click", async () => {
       const dayToDelete = activeDay;
       if (dayToDelete < 1) return;
       const count = getDayStops(dayToDelete).length;
-      const first = await showChoiceModal(
-        `Delete Day ${dayToDelete} and all ${count} stop${count === 1 ? "" : "s"} in it?`,
-        [
-          { label: "Continue", className: "danger", value: "yes" },
-          { label: "Cancel", value: "cancel" },
-        ],
-      );
-      if (first !== "yes") return;
-      const second = await showChoiceModal(
-        `Confirm permanently deleting Day ${dayToDelete} and its stops?`,
+      const choice = await showChoiceModal(
+        count > 0
+          ? `Delete Day ${dayToDelete} and its ${count} stop${count === 1 ? "" : "s"}? You can undo right after.`
+          : `Delete Day ${dayToDelete}? You can undo right after.`,
         [
           { label: `Delete Day ${dayToDelete}`, className: "danger", value: "confirm" },
           { label: "Cancel", value: "cancel" },
         ],
       );
-      if (second !== "confirm") return;
+      if (choice !== "confirm") return;
+      if (selectedStopId) closeDetailSheet(false);
       if (activeDay > 1 && activeDay === getDayCount()) {
         activeDay -= 1;
       }
-      sync?.sendOp({ type: "deleteDay", day: dayToDelete });
+      dispatchOp({ type: "deleteDay", day: dayToDelete });
+      showToast(`Deleted Day ${dayToDelete}`);
     });
 
-    dayActions.append(sortTimeBtn, expandAllBtn, delDayBtn);
+    dayActions.append(sortTimeBtn, noteToggleBtn, boardToggleBtn, delDayBtn);
     dayBar.append(tabsWrap, dayActions);
 
     if (activeDay >= 1) {
       dayTitleRow.style.display = "block";
-      dayTitleInput.value = currentTrip.dayTitles?.[activeDay] ?? "";
-      dayTitleInput.placeholder = `Day ${activeDay} title...`;
-      linkInput.placeholder = `Add link or place to Day ${activeDay}...`;
+      if (document.activeElement !== dayTitleInput) {
+        dayTitleInput.value = currentTrip.dayTitles?.[activeDay] ?? "";
+      }
+      dayTitleInput.placeholder = `Day ${activeDay} — add a subtitle…`;
+      linkInput.placeholder = `Search a place or paste Maps link for Day ${activeDay}…`;
     } else {
       dayTitleRow.style.display = "none";
-      linkInput.placeholder = "Add link or place to Ideas...";
+      linkInput.placeholder = "Search a place or paste a link for Ideas…";
     }
-    renderDayNoteDrawer();
   }
 
-  function renderDayNoteDrawer() {
+  function renderDayNoteDrawer(preserveFocus = false) {
+    const active = document.activeElement;
+    if (preserveFocus && active instanceof HTMLTextAreaElement && dayNoteDrawer.contains(active)) {
+      return;
+    }
     dayNoteDrawer.innerHTML = "";
-    if (activeDay < 1) {
+    if (activeDay < 1 || !dayNoteOpen) {
       dayNoteDrawer.style.display = "none";
       return;
     }
     dayNoteDrawer.style.display = "flex";
-    const header = document.createElement("div");
-    header.className = "day-note-header";
-    const label = document.createElement("strong");
+    const label = document.createElement("label");
+    label.className = "field-label";
+    label.htmlFor = "day-note-textarea";
     label.textContent = `Day ${activeDay} note`;
-    header.append(label);
 
     const textarea = document.createElement("textarea");
+    textarea.id = "day-note-textarea";
     textarea.rows = 2;
-    textarea.placeholder = "Day notes...";
+    textarea.placeholder = "Hotel check-in, reservations, transit tips…";
     textarea.value = currentTrip.dayNotes?.[activeDay] ?? "";
     const fitDayNote = () => {
       textarea.style.height = "auto";
@@ -1258,13 +1773,14 @@ function renderTrip(tripId: string): void {
     textarea.addEventListener("change", () => {
       const prev = currentTrip.dayNotes?.[activeDay] ?? "";
       if (textarea.value !== prev) {
-        sync?.sendOp({ type: "setDayNote", day: activeDay, note: textarea.value });
+        dispatchOp({ type: "setDayNote", day: activeDay, note: textarea.value });
       }
     });
 
-    dayNoteDrawer.append(header, textarea);
+    dayNoteDrawer.append(label, textarea);
   }
 
+  // Per-day Whiteboard tray
   function renderWhiteboard() {
     if (isDragging) {
       pendingRender = true;
@@ -1280,626 +1796,1076 @@ function renderTrip(tripId: string): void {
     const title = document.createElement("span");
     title.className = "whiteboard-title";
     const scopeLabel = activeDay === 0 ? "Ideas" : `Day ${activeDay}`;
-    title.textContent =
-      items.length > 0 ? `${scopeLabel} Whiteboard (${items.length})` : `${scopeLabel} Whiteboard`;
+    title.textContent = `${scopeLabel} whiteboard`;
+    if (items.length > 0) {
+      const count = document.createElement("span");
+      count.className = "whiteboard-count";
+      count.textContent = String(items.length);
+      title.appendChild(count);
+    }
 
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
     toggleBtn.className = "whiteboard-toggle";
-    toggleBtn.textContent = whiteboardCollapsed ? "Show" : "Hide";
+    toggleBtn.textContent = "Hide";
+    toggleBtn.style.display = isDesktopTwoCol ? "none" : "";
+    toggleBtn.setAttribute("aria-expanded", String(isOpen));
     toggleBtn.addEventListener("click", () => {
-      whiteboardCollapsed = !whiteboardCollapsed;
+      whiteboardCollapsed = true;
+      renderDayTabs();
       renderWhiteboard();
     });
     whiteboardHeaderEl.append(title, toggleBtn);
 
+    whiteboardPanel.style.display = isOpen ? "block" : "none";
     whiteboardListEl.style.display = isOpen ? "flex" : "none";
     if (!isOpen) return;
 
     if (items.length === 0) {
       const empty = document.createElement("div");
       empty.className = "whiteboard-empty";
-      empty.textContent = "Drop stops here or paste a link";
+      empty.textContent = "Paste any article/link above or drag stops here as a scratchpad.";
       whiteboardListEl.appendChild(empty);
-    } else {
-      for (const item of items) {
-        const card = document.createElement("div");
-        card.className = item.tag ? `wb-card tag-${item.tag}` : "wb-card";
-        card.dataset.stopId = item.id;
+      return;
+    }
 
-        const targetHref = item.linkUrl ?? item.sourceUrl ?? (item.lat !== null && item.lng !== null
+    for (const item of items) {
+      const card = document.createElement("div");
+      card.className = item.tag ? `wb-card tag-${item.tag}` : "wb-card";
+      card.dataset.stopId = item.id;
+
+      const rawHref =
+        item.linkUrl ??
+        item.sourceUrl ??
+        (item.lat !== null && item.lng !== null
           ? `https://www.google.com/maps/search/?api=1&query=${item.lat},${item.lng}`
           : "");
-        const link = document.createElement(targetHref ? "a" : "div");
-        link.className = "wb-link";
-        if (targetHref && link instanceof HTMLAnchorElement) {
-          link.href = targetHref;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
+      const targetHref = rawHref && isSafeHttpUrl(rawHref) ? rawHref : "";
+      const link = document.createElement(targetHref ? "a" : "div");
+      link.className = "wb-link";
+      if (targetHref && link instanceof HTMLAnchorElement) {
+        link.href = targetHref;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      }
+
+      if (item.previewImage && isSafeHttpUrl(item.previewImage)) {
+        const img = document.createElement("img");
+        img.src = item.previewImage;
+        img.alt = item.name;
+        img.loading = "lazy";
+        img.className = "wb-thumb";
+        link.appendChild(img);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "wb-meta";
+      const nameEl = document.createElement("div");
+      nameEl.className = "wb-name";
+      nameEl.textContent = item.name;
+      meta.appendChild(nameEl);
+
+      const descText = item.description || item.note;
+      if (descText) {
+        const descEl = document.createElement("div");
+        descEl.className = "wb-desc";
+        descEl.textContent = descText;
+        meta.appendChild(descEl);
+      }
+      link.appendChild(meta);
+
+      const footer = document.createElement("div");
+      footer.className = "wb-footer";
+
+      const wbHandle = document.createElement("span");
+      wbHandle.className = "drag-handle";
+      wbHandle.title = "Drag to timeline";
+      wbHandle.appendChild(createIcon("grip", 13));
+
+      const hostEl = document.createElement("span");
+      hostEl.className = "wb-host";
+      if (targetHref) {
+        try {
+          hostEl.textContent = new URL(targetHref).hostname.replace(/^www\./, "");
+        } catch {
+          hostEl.textContent = "link";
         }
+      } else {
+        hostEl.textContent = "note";
+      }
 
-        if (item.previewImage) {
-          const img = document.createElement("img");
-          img.src = item.previewImage;
-          img.alt = item.name;
-          img.loading = "lazy";
-          img.className = "wb-thumb";
-          link.appendChild(img);
+      const daySelect = document.createElement("select");
+      daySelect.className = "wb-day-select";
+      daySelect.title = "Move to day";
+      daySelect.setAttribute("aria-label", `Move ${item.name} to day`);
+      const ideasOpt = document.createElement("option");
+      ideasOpt.value = "0";
+      ideasOpt.textContent = "Ideas";
+      const itemDay = (item.day ?? 1) === -1 ? 0 : (item.day ?? 1);
+      if (itemDay === 0) ideasOpt.selected = true;
+      daySelect.appendChild(ideasOpt);
+      for (let d = 1; d <= dayCount; d++) {
+        const opt = document.createElement("option");
+        opt.value = String(d);
+        opt.textContent = `Day ${d}`;
+        if (d === itemDay) opt.selected = true;
+        daySelect.appendChild(opt);
+      }
+      daySelect.addEventListener("change", () => {
+        const nextDay = Number(daySelect.value);
+        if (Number.isInteger(nextDay) && nextDay !== itemDay) {
+          dispatchOp({ type: "updateStop", stopId: item.id, patch: { day: nextDay } });
         }
+      });
 
-        const meta = document.createElement("div");
-        meta.className = "wb-meta";
-        const nameEl = document.createElement("div");
-        nameEl.className = "wb-name";
-        nameEl.textContent = item.name;
-        meta.appendChild(nameEl);
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "wb-del";
+      delBtn.title = "Remove from whiteboard";
+      delBtn.setAttribute("aria-label", `Remove ${item.name}`);
+      delBtn.appendChild(createIcon("trash", 12));
+      delBtn.addEventListener("click", () => {
+        dispatchOp({ type: "removeStop", stopId: item.id });
+      });
 
-        const descText = item.description || item.note;
-        if (descText) {
-          const descEl = document.createElement("div");
-          descEl.className = "wb-desc";
-          descEl.textContent = descText;
-          meta.appendChild(descEl);
-        }
+      const wbControls = document.createElement("div");
+      wbControls.className = "wb-controls";
+      wbControls.append(daySelect, delBtn);
 
-        link.appendChild(meta);
+      const wbMetaLeft = document.createElement("div");
+      wbMetaLeft.className = "wb-footer-left";
+      wbMetaLeft.appendChild(wbHandle);
+      if (item.tag) wbMetaLeft.appendChild(createTagBadge(item.tag));
+      wbMetaLeft.appendChild(hostEl);
 
-        const footer = document.createElement("div");
-        footer.className = "wb-footer";
+      footer.append(wbMetaLeft, wbControls);
+      card.append(link, footer);
+      whiteboardListEl.appendChild(card);
 
-        const wbHandle = document.createElement("span");
-        wbHandle.className = "drag-handle";
-        wbHandle.title = "Drag to itinerary";
-        wbHandle.appendChild(createIcon("grip", 13));
-
-        const hostEl = document.createElement("span");
-        hostEl.className = "wb-host";
-        if (targetHref) {
-          try {
-            hostEl.textContent = new URL(targetHref).hostname.replace(/^www\./, "");
-          } catch {
-            hostEl.textContent = "link";
+      if (!item.previewImage && item.linkUrl) {
+        const cached = linkPreviewCache.get(item.linkUrl);
+        const applyWbPreview = (p: LinkPreviewData) => {
+          if (p.title && item.name === hostEl.textContent) nameEl.textContent = p.title;
+          if (p.description && !item.description && !meta.querySelector(".wb-desc")) {
+            const d = document.createElement("div");
+            d.className = "wb-desc";
+            d.textContent = p.description;
+            nameEl.after(d);
           }
-        } else {
-          hostEl.textContent = "note";
-        }
-
-        const daySelect = document.createElement("select");
-        daySelect.className = "wb-day-select";
-        daySelect.title = "Move to day";
-        const ideasOpt = document.createElement("option");
-        ideasOpt.value = "0";
-        ideasOpt.textContent = "Ideas";
-        const itemDay = (item.day ?? 1) === -1 ? 0 : (item.day ?? 1);
-        if (itemDay === 0) ideasOpt.selected = true;
-        daySelect.appendChild(ideasOpt);
-        for (let d = 1; d <= dayCount; d++) {
-          const opt = document.createElement("option");
-          opt.value = String(d);
-          opt.textContent = `Day ${d}`;
-          if (d === itemDay) opt.selected = true;
-          daySelect.appendChild(opt);
-        }
-        daySelect.addEventListener("change", () => {
-          const nextDay = Number(daySelect.value);
-          if (Number.isInteger(nextDay) && nextDay !== itemDay) {
-            sync?.sendOp({ type: "updateStop", stopId: item.id, patch: { day: nextDay } });
+          if (p.image && !link.querySelector(".wb-thumb")) {
+            const img = document.createElement("img");
+            img.src = p.image;
+            img.alt = p.title || item.name;
+            img.loading = "lazy";
+            img.className = "wb-thumb";
+            link.prepend(img);
           }
-        });
-
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "wb-del";
-        delBtn.title = "Remove from Whiteboard";
-        delBtn.setAttribute("aria-label", `Remove ${item.name}`);
-        delBtn.appendChild(createIcon("trash", 12));
-        delBtn.addEventListener("click", () => {
-          sync?.sendOp({ type: "removeStop", stopId: item.id });
-        });
-
-        const wbControls = document.createElement("div");
-        wbControls.className = "wb-controls";
-        wbControls.append(daySelect, delBtn);
-
-        const wbMetaLeft = document.createElement("div");
-        wbMetaLeft.className = "wb-footer-left";
-        wbMetaLeft.appendChild(wbHandle);
-        if (item.tag) {
-          wbMetaLeft.appendChild(createTagBadge(item.tag));
-        }
-        wbMetaLeft.appendChild(hostEl);
-
-        footer.append(wbMetaLeft, wbControls);
-        card.append(link, footer);
-        whiteboardListEl.appendChild(card);
-
-        if (!item.previewImage && item.linkUrl) {
-          const cached = linkPreviewCache.get(item.linkUrl);
-          const applyWbPreview = (p: LinkPreviewData) => {
-            if (p.title && item.name === hostEl.textContent) nameEl.textContent = p.title;
-            if (p.description && !item.description) {
-              const d = document.createElement("div");
-              d.className = "wb-desc";
-              d.textContent = p.description;
-              nameEl.after(d);
-            }
-            if (p.image && !link.querySelector(".wb-thumb")) {
-              const img = document.createElement("img");
-              img.src = p.image;
-              img.alt = p.title || item.name;
-              img.loading = "lazy";
-              img.className = "wb-thumb";
-              link.prepend(img);
-            }
-          };
-          if (cached) {
-            applyWbPreview(cached);
-          } else if (!linkPreviewInflight.has(item.linkUrl)) {
-            const url = item.linkUrl;
-            linkPreviewInflight.add(url);
-            fetch(`/api/link-preview?url=${encodeURIComponent(url)}`)
-              .then((r) => (r.ok ? r.json() : null))
-              .then((data: LinkPreviewData | null) => {
-                if (data?.title) {
-                  linkPreviewCache.set(url, data);
-                  applyWbPreview(data);
-                }
-              })
-              .catch(() => undefined)
-              .finally(() => linkPreviewInflight.delete(url));
-          }
+        };
+        if (cached) {
+          applyWbPreview(cached);
+        } else if (!linkPreviewInflight.has(item.linkUrl)) {
+          const url = item.linkUrl;
+          linkPreviewInflight.add(url);
+          fetch(`/api/link-preview?url=${encodeURIComponent(url)}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: LinkPreviewData | null) => {
+              if (data?.title) {
+                linkPreviewCache.set(url, data);
+                applyWbPreview(data);
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => linkPreviewInflight.delete(url));
         }
       }
     }
   }
 
-  function syncDayView() {
-    renderDayTabs();
-    renderWhiteboard();
-    renderStopList();
-    if (mapVisible && mapApi) {
-      const stops = getDayStops();
-      mapApi.renderStops(stops);
-      refreshRoute(stops);
+  // Detail Sheet (Google Maps–style floating card)
+  function openDetailSheet(stopId: string, opts?: { focusSheet?: boolean }) {
+    const stop = getDayStops().find((s) => s.id === stopId);
+    if (!stop) return;
+    selectedStopId = stopId;
+    renderedDetailStopId = null;
+    mapApi?.setActiveStop(stopId);
+    if (mapVisible && stop.lat !== null && stop.lng !== null) {
+      mapApi?.focusStop(stopId, { offsetLeftPx: getFocusOffsetLeft() });
+    }
+    stopListEl.querySelectorAll(".selected").forEach((el) => el.classList.remove("selected"));
+    stopListEl
+      .querySelector(`[data-stop-id="${CSS.escape(stopId)}"]`)
+      ?.classList.add("selected");
+    renderDetailSheet({ force: true, focusClose: opts?.focusSheet ?? false });
+  }
+
+  function closeDetailSheet(restoreFocus: boolean) {
+    const prevId = selectedStopId;
+    selectedStopId = null;
+    renderedDetailStopId = null;
+    detailRefs = null;
+    detailSheet.style.display = "none";
+    detailSheet.innerHTML = "";
+    mapApi?.setActiveStop(null);
+    stopListEl.querySelectorAll(".selected").forEach((el) => el.classList.remove("selected"));
+    if (restoreFocus && prevId) {
+      const target = stopListEl.querySelector<HTMLElement>(
+        `[data-stop-id="${CSS.escape(prevId)}"] .timeline-card, .idea-item[data-stop-id="${CSS.escape(prevId)}"]`,
+      );
+      target?.focus();
     }
   }
 
+  function renderDetailSheet(opts?: { force?: boolean; focusClose?: boolean }) {
+    if (!selectedStopId) {
+      detailSheet.style.display = "none";
+      detailRefs = null;
+      return;
+    }
+
+    const dayStops = getDayStops();
+    const idx = dayStops.findIndex((s) => s.id === selectedStopId);
+    const stop = idx !== -1 ? dayStops[idx] : undefined;
+    if (!stop) {
+      closeDetailSheet(false);
+      return;
+    }
+
+    const isRouted = stop.lat !== null && stop.lng !== null;
+    const pinNumber = isRouted ? getStopNumber(stop.id, dayStops) : null;
+    const combinedNote = [stop.description.trim(), stop.note.trim()].filter(Boolean).join("\n");
+
+    // In-place patch when the same stop is already rendered: prevents blur/change from destroying clicked buttons or dropping focus
+    if (!opts?.force && renderedDetailStopId === stop.id && detailRefs && detailRefs.stopId === stop.id) {
+      if (detailRefs.idxPill) {
+        if (pinNumber !== null && activeDay > 0) {
+          detailRefs.idxPill.textContent = `Stop ${pinNumber}`;
+          detailRefs.idxPill.style.display = "";
+        } else {
+          detailRefs.idxPill.style.display = "none";
+        }
+      }
+      if (document.activeElement !== detailRefs.nameInput) {
+        detailRefs.nameInput.value = stop.name;
+      }
+      if (document.activeElement !== detailRefs.timeInput) {
+        detailRefs.timeInput.value = stop.time ?? "";
+      }
+      if (document.activeElement !== detailRefs.daySelect) {
+        detailRefs.daySelect.value = String(stop.day ?? 1);
+      }
+      if (document.activeElement !== detailRefs.noteInput) {
+        detailRefs.noteInput.value = combinedNote;
+      }
+      for (const [t, btn] of detailRefs.tagButtons) {
+        const isSelected = stop.tag === t;
+        btn.classList.toggle("active", isSelected);
+        btn.setAttribute("aria-pressed", String(isSelected));
+      }
+      detailRefs.upBtn.disabled = idx === 0;
+      detailRefs.downBtn.disabled = idx === dayStops.length - 1;
+      detailRefs.pinBtn.style.display = isRouted ? "" : "none";
+      return;
+    }
+
+    renderedDetailStopId = stop.id;
+    detailSheet.style.display = "flex";
+    detailSheet.innerHTML = "";
+
+    const dayCount = getDayCount();
+
+    // Full-bleed Hero Media + Floating Controls (Apple / Google Maps place card)
+    const hero = document.createElement("div");
+    hero.className = "detail-hero";
+
+    const heroMedia = document.createElement("div");
+    heroMedia.className = "detail-hero-media";
+
+    const heroControls = document.createElement("div");
+    heroControls.className = "detail-hero-controls";
+
+    const heroLeft = document.createElement("div");
+    heroLeft.className = "detail-hero-left";
+    const idxPill = document.createElement("span");
+    idxPill.className = "detail-idx-pill";
+    if (pinNumber !== null && activeDay > 0) {
+      idxPill.textContent = `Stop ${pinNumber}`;
+    } else {
+      idxPill.style.display = "none";
+    }
+    heroLeft.appendChild(idxPill);
+
+    const heroRight = document.createElement("div");
+    heroRight.className = "detail-hero-right";
+
+    if (isRouted || stop.sourceUrl || stop.linkUrl) {
+      const mapsLink = createMapsLinkElement(stop);
+      mapsLink.className = "detail-circle-btn";
+      if (stop.linkUrl && isSafeHttpUrl(stop.linkUrl)) {
+        mapsLink.href = stop.linkUrl;
+        mapsLink.title = "Open link";
+      }
+      heroRight.appendChild(mapsLink);
+    }
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "detail-circle-btn";
+    closeBtn.title = "Close (Esc)";
+    closeBtn.setAttribute("aria-label", "Close details");
+    closeBtn.appendChild(createIcon("close", 14));
+    closeBtn.addEventListener("click", () => closeDetailSheet(true));
+    heroRight.appendChild(closeBtn);
+
+    heroControls.append(heroLeft, heroRight);
+    hero.append(heroMedia, heroControls);
+    ensurePhotosLoaded(stop, hero, heroMedia);
+
+    // Body
+    const body = document.createElement("div");
+    body.className = "detail-body";
+
+    // Direct inline-editable Place Title (zero duplicate header + input box!)
+    const nameInput = document.createElement("input");
+    nameInput.id = "detail-name-input";
+    nameInput.type = "text";
+    nameInput.className = "detail-title-input";
+    nameInput.setAttribute("aria-label", "Place name");
+    nameInput.value = stop.name;
+    nameInput.addEventListener("change", () => {
+      const next = nameInput.value.trim();
+      if (next && next !== stop.name) {
+        dispatchOp({ type: "updateStop", stopId: stop.id, patch: { name: next } });
+      }
+    });
+
+    // Clean aligned inline Meta Row (Day selector + Optional Time pill, equal 30px height)
+    const metaStrip = document.createElement("div");
+    metaStrip.className = "detail-meta-strip";
+
+    const dayWrap = document.createElement("div");
+    dayWrap.className = "detail-select-pill";
+    const daySelect = document.createElement("select");
+    daySelect.id = "detail-day-select";
+    daySelect.setAttribute("aria-label", "Assign to day");
+    const ideasOpt = document.createElement("option");
+    ideasOpt.value = "0";
+    ideasOpt.textContent = "Ideas";
+    if ((stop.day ?? 1) === 0) ideasOpt.selected = true;
+    daySelect.appendChild(ideasOpt);
+    for (let d = 1; d <= dayCount; d++) {
+      const opt = document.createElement("option");
+      opt.value = String(d);
+      opt.textContent = `Day ${d}`;
+      if (d === (stop.day ?? 1)) opt.selected = true;
+      daySelect.appendChild(opt);
+    }
+    daySelect.addEventListener("change", () => {
+      const nextDay = Number(daySelect.value);
+      if (Number.isInteger(nextDay) && nextDay !== (stop.day ?? 1)) {
+        closeDetailSheet(false);
+        dispatchOp({ type: "updateStop", stopId: stop.id, patch: { day: nextDay } });
+        showToast(nextDay === 0 ? "Moved to Ideas" : `Moved to Day ${nextDay}`);
+      }
+    });
+    dayWrap.append(daySelect, createIcon("chevronDown", 12));
+
+    const timeInput = document.createElement("input");
+    timeInput.id = "detail-time-input";
+    timeInput.type = "text";
+    timeInput.inputMode = "numeric";
+    timeInput.maxLength = 5;
+    timeInput.placeholder = "+ Time";
+    timeInput.setAttribute("aria-label", "Start time (24h HH:MM)");
+    timeInput.className = "detail-time-pill";
+    timeInput.value = stop.time ?? "";
+    timeInput.addEventListener("change", () => {
+      const raw = timeInput.value.trim();
+      let normalized = "";
+      if (raw) {
+        const m = raw.match(/^(\d{1,2}):?(\d{2})$/);
+        const hh = m ? Number(m[1]) : -1;
+        const mm = m ? Number(m[2]) : -1;
+        if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+          normalized = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+        } else {
+          timeInput.value = stop.time ?? "";
+          showToast("Use 24h time like 09:30 or 19:50", true);
+          return;
+        }
+      }
+      timeInput.value = normalized;
+      if (normalized !== (stop.time ?? "")) {
+        dispatchOp({ type: "updateStop", stopId: stop.id, patch: { time: normalized } });
+      }
+    });
+
+    metaStrip.append(dayWrap, timeInput);
+
+    // Compact single-row Category Pills (no orphan wrap)
+    const tagGrid = document.createElement("div");
+    tagGrid.className = "detail-tag-grid";
+    tagGrid.setAttribute("role", "group");
+    tagGrid.setAttribute("aria-label", "Category");
+    const tagButtons = new Map<string, HTMLButtonElement>();
+    for (const t of STOP_TAGS) {
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = stop.tag === t ? "tag-choice active" : "tag-choice";
+      pill.setAttribute("aria-pressed", String(stop.tag === t));
+      pill.textContent = TAG_LABELS[t] ?? t;
+      pill.addEventListener("click", () => {
+        const latestStop = getDayStops().find((s) => s.id === stop.id);
+        const nextTag = latestStop?.tag === t ? "" : t;
+        dispatchOp({ type: "updateStop", stopId: stop.id, patch: { tag: nextTag } });
+      });
+      tagButtons.set(t, pill);
+      tagGrid.appendChild(pill);
+    }
+
+    // Editorial borderless Notes section
+    const noteSection = document.createElement("div");
+    noteSection.className = "detail-section";
+    const noteLabel = document.createElement("label");
+    noteLabel.className = "detail-section-label";
+    noteLabel.htmlFor = "detail-note-input";
+    noteLabel.textContent = "Notes";
+    const noteInput = document.createElement("textarea");
+    noteInput.id = "detail-note-input";
+    noteInput.className = "detail-note-textarea";
+    noteInput.rows = 2;
+    noteInput.placeholder = "Add a note, reservation, or tip…";
+    noteInput.value = combinedNote;
+    const fitNote = () => {
+      noteInput.style.height = "auto";
+      noteInput.style.height = `${Math.max(44, noteInput.scrollHeight)}px`;
+    };
+    noteInput.addEventListener("input", fitNote);
+    requestAnimationFrame(fitNote);
+    noteInput.addEventListener("change", () => {
+      if (noteInput.value !== combinedNote) {
+        if (stop.description) {
+          dispatchOp({ type: "updateStop", stopId: stop.id, patch: { description: "" } });
+        }
+        dispatchOp({ type: "setNote", stopId: stop.id, note: noteInput.value });
+      }
+    });
+    noteSection.append(noteLabel, noteInput);
+
+    const noteUrl = extractGoogleMapsUrl(combinedNote);
+    if (noteUrl && (noteUrl.startsWith("https://") || noteUrl.startsWith("http://"))) {
+      const linkCard = document.createElement("a");
+      linkCard.className = "note-link-preview";
+      linkCard.href = noteUrl;
+      linkCard.target = "_blank";
+      linkCard.rel = "noopener noreferrer";
+      noteSection.appendChild(linkCard);
+      ensureLinkPreview(noteUrl, linkCard);
+    }
+
+    // Progressive-disclosure Location / Maps link editor
+    const addrSection = document.createElement("div");
+    addrSection.className = "detail-section";
+
+    const currentLink = stop.sourceUrl ?? stop.linkUrl ?? "";
+    const addrToggle = document.createElement("button");
+    addrToggle.type = "button";
+    addrToggle.className = "detail-addr-trigger";
+    addrToggle.append(
+      createIcon("pin", 13),
+      document.createTextNode(
+        currentLink
+          ? "Edit Maps link or location"
+          : isRouted
+            ? "Change location or add link"
+            : "Add location pin or link",
+      ),
+    );
+
+    const addrForm = document.createElement("div");
+    addrForm.className = "detail-addr-form";
+    addrForm.style.display = "none";
+
+    const addrLabel = document.createElement("label");
+    addrLabel.className = "detail-section-label";
+    addrLabel.htmlFor = "detail-addr-input";
+    addrLabel.textContent = "Address or Maps link";
+
+    const addrRow = document.createElement("div");
+    addrRow.className = "detail-addr-row";
+    const addrInput = document.createElement("input");
+    addrInput.id = "detail-addr-input";
+    addrInput.type = "text";
+    addrInput.placeholder = "Paste Google Maps link or address…";
+    addrInput.value = currentLink;
+    const addrSaveBtn = document.createElement("button");
+    addrSaveBtn.type = "button";
+    addrSaveBtn.className = "primary detail-addr-save";
+    addrSaveBtn.textContent = "Save";
+
+    const saveAddress = async () => {
+      if (addrSaveBtn.disabled) return;
+      const val = addrInput.value.trim();
+      if (!val) {
+        dispatchOp({ type: "updateStop", stopId: stop.id, patch: { sourceUrl: "", linkUrl: "" } });
+        showToast("Cleared link");
+        return;
+      }
+      addrSaveBtn.disabled = true;
+      const url = extractGoogleMapsUrl(val);
+      if (url && isGoogleMapsUrl(url)) {
+        try {
+          const res = await fetch("/api/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: url }),
+          });
+          const data = (await res.json()) as { stops?: ResolvedStop[] };
+          const resolved = data.stops?.[0];
+          let lat = resolved?.lat ?? null;
+          let lng = resolved?.lng ?? null;
+          let approximate = false;
+          if ((lat === null || lng === null) && resolved?.name) {
+            const geo = await geocodeName(resolved.name);
+            if (geo) {
+              lat = geo.lat;
+              lng = geo.lng;
+              approximate = true;
+            }
+          }
+          dispatchOp({
+            type: "updateStop",
+            stopId: stop.id,
+            patch: {
+              sourceUrl: url,
+              ...(lat !== null && lng !== null ? { lat, lng, approximate } : {}),
+            },
+          });
+          showToast("Updated stop location");
+        } catch {
+          showToast("Failed to resolve Maps link", true);
+        }
+      } else if (url) {
+        dispatchOp({ type: "updateStop", stopId: stop.id, patch: { linkUrl: url } });
+        showToast("Updated link");
+      } else {
+        const geo = await geocodeName(val);
+        if (geo) {
+          dispatchOp({
+            type: "updateStop",
+            stopId: stop.id,
+            patch: { lat: geo.lat, lng: geo.lng, approximate: true, sourceUrl: "" },
+          });
+          showToast("Updated map pin");
+        } else {
+          showToast("Address not found", true);
+        }
+      }
+      addrSaveBtn.disabled = false;
+    };
+
+    addrToggle.addEventListener("click", () => {
+      addrToggle.style.display = "none";
+      addrForm.style.display = "flex";
+      addrInput.focus();
+    });
+    addrSaveBtn.addEventListener("click", () => void saveAddress());
+    addrInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void saveAddress();
+      }
+    });
+    addrRow.append(addrInput, addrSaveBtn);
+    addrForm.append(addrLabel, addrRow);
+    addrSection.append(addrToggle, addrForm);
+
+    body.append(nameInput, metaStrip, tagGrid, noteSection, addrSection);
+
+    // Quiet minimalist footer
+    const footer = document.createElement("div");
+    footer.className = "detail-footer";
+
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "detail-foot-btn";
+    upBtn.title = "Move stop up";
+    upBtn.setAttribute("aria-label", "Move stop up");
+    upBtn.style.display = activeDay === 0 ? "none" : "";
+    upBtn.append(createIcon("arrowUp", 13));
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener("click", () => {
+      const liveDayStops = getDayStops();
+      const liveIdx = liveDayStops.findIndex((s) => s.id === stop.id);
+      if (liveIdx <= 0) return;
+      const prevTwo = liveIdx >= 2 ? liveDayStops[liveIdx - 2] : undefined;
+      let afterId: string | null = null;
+      if (prevTwo) {
+        afterId = prevTwo.id;
+      } else {
+        const firstInDay = liveDayStops[0];
+        const globalIdx = firstInDay ? currentTrip.stops.findIndex((s) => s.id === firstInDay.id) : 0;
+        afterId = globalIdx > 0 ? (currentTrip.stops[globalIdx - 1]?.id ?? null) : null;
+      }
+      dispatchOp({ type: "moveStop", stopId: stop.id, afterId });
+    });
+
+    const downBtn = document.createElement("button");
+    downBtn.type = "button";
+    downBtn.className = "detail-foot-btn";
+    downBtn.title = "Move stop down";
+    downBtn.setAttribute("aria-label", "Move stop down");
+    downBtn.style.display = activeDay === 0 ? "none" : "";
+    downBtn.append(createIcon("arrowDown", 13));
+    downBtn.disabled = idx === dayStops.length - 1;
+    downBtn.addEventListener("click", () => {
+      const liveDayStops = getDayStops();
+      const liveIdx = liveDayStops.findIndex((s) => s.id === stop.id);
+      const next = liveIdx !== -1 ? liveDayStops[liveIdx + 1] : undefined;
+      if (next) {
+        dispatchOp({ type: "moveStop", stopId: stop.id, afterId: next.id });
+      }
+    });
+
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = "detail-foot-btn";
+    pinBtn.style.display = isRouted ? "" : "none";
+    pinBtn.append(createIcon("pin", 13), document.createTextNode("Center"));
+    pinBtn.addEventListener("click", () => {
+      if (!mapVisible) {
+        setMapVisible(true, stop.id);
+      } else if (window.innerWidth <= 900) {
+        closeDetailSheet(false);
+        setMapVisible(true, stop.id);
+      } else {
+        mapApi?.focusStop(stop.id, { offsetLeftPx: getFocusOffsetLeft() });
+      }
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "detail-foot-btn danger detail-remove-btn";
+    delBtn.append(createIcon("trash", 13), document.createTextNode("Remove"));
+    delBtn.addEventListener("click", () => {
+      const removedName = stop.name;
+      closeDetailSheet(false);
+      dispatchOp({ type: "removeStop", stopId: stop.id });
+      showToast(`Removed "${removedName}"`);
+    });
+
+    footer.append(upBtn, downBtn, pinBtn, delBtn);
+    detailSheet.append(hero, body, footer);
+
+    detailRefs = {
+      stopId: stop.id,
+      idxPill,
+      nameInput,
+      daySelect,
+      timeInput,
+      tagButtons,
+      noteInput,
+      upBtn,
+      downBtn,
+      pinBtn,
+    };
+
+    if (opts?.focusClose) {
+      closeBtn.focus();
+    }
+  }
+
+  // 2-Sided Chronological Timeline
   function renderStopList() {
     if (isDragging) {
       pendingRender = true;
       return;
     }
+
+    const prevScrollTop = timelineScroll.scrollTop;
     stopListEl.innerHTML = "";
     const dayStops = getDayStops();
-    const dayCount = getDayCount();
+    const isIdeas = activeDay === 0;
+    timelineAxis.style.display = isIdeas ? "none" : "";
 
-    if (dayStops.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty-day";
-      empty.textContent = "No stops yet";
-      stopListEl.appendChild(empty);
+    if (isIdeas) {
+      if (dayStops.length === 0) {
+        const ghostGrid = document.createElement("div");
+        ghostGrid.className = "ideas-grid";
+
+        const leftGhost = document.createElement("div");
+        leftGhost.className = "ghost-card";
+        const lTitle = document.createElement("span");
+        lTitle.className = "ghost-title";
+        lTitle.textContent = "Places";
+        const lSub = document.createElement("span");
+        lSub.className = "ghost-sub";
+        lSub.textContent = "Sights, shops, hotels";
+        leftGhost.append(lTitle, lSub);
+
+        const rightGhost = document.createElement("div");
+        rightGhost.className = "ghost-card food";
+        const rTitle = document.createElement("span");
+        rTitle.className = "ghost-title";
+        rTitle.textContent = "Food & Dining";
+        const rSub = document.createElement("span");
+        rSub.className = "ghost-sub";
+        rSub.textContent = "Cafes, restaurants, bars";
+        rightGhost.append(rTitle, rSub);
+
+        ghostGrid.append(leftGhost, rightGhost);
+
+        const emptyAction = document.createElement("div");
+        emptyAction.className = "empty-timeline-cta";
+        const hint = document.createElement("p");
+        hint.textContent = "Save unscheduled places and restaurants here before assigning them to a day.";
+        const ctaBtn = document.createElement("button");
+        ctaBtn.type = "button";
+        ctaBtn.className = "ghost-cta-btn";
+        ctaBtn.append(createIcon("plus", 14), document.createTextNode("Add your first idea"));
+        ctaBtn.addEventListener("click", () => linkInput.focus());
+        emptyAction.append(hint, ctaBtn);
+
+        stopListEl.append(ghostGrid, emptyAction);
+        return;
+      }
+
+      const places = dayStops.filter((s) => s.tag !== "food");
+      const foods = dayStops.filter((s) => s.tag === "food");
+      const grid = document.createElement("div");
+      grid.className = "ideas-grid";
+
+      const buildIdeasCol = (label: string, items: Stop[]) => {
+        const col = document.createElement("div");
+        col.className = "ideas-col";
+
+        const head = document.createElement("div");
+        head.className = "ideas-col-header";
+        const headLabel = document.createElement("span");
+        headLabel.textContent = label;
+        head.appendChild(headLabel);
+        if (items.length > 0) {
+          const cnt = document.createElement("span");
+          cnt.className = "ideas-col-count";
+          cnt.textContent = String(items.length);
+          head.appendChild(cnt);
+        }
+        col.appendChild(head);
+
+        if (items.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "ideas-col-empty";
+          empty.textContent = "None yet";
+          col.appendChild(empty);
+          return col;
+        }
+
+        for (const stop of items) {
+          const isRouted = stop.lat !== null && stop.lng !== null;
+          const item = document.createElement("div");
+          item.className = [
+            "idea-item",
+            stop.id === selectedStopId ? "selected" : "",
+            stop.id === highlightedStopId ? "remote-highlight" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          item.dataset.stopId = stop.id;
+          item.setAttribute("role", "button");
+          item.setAttribute("tabindex", "0");
+          item.setAttribute("aria-label", stop.name);
+
+          const body = document.createElement("div");
+          body.className = "timeline-card-main";
+          const titleEl = document.createElement("span");
+          titleEl.className = "timeline-card-title";
+          titleEl.textContent = stop.name;
+          body.appendChild(titleEl);
+
+          const combinedNote = [stop.description.trim(), stop.note.trim()].filter(Boolean).join(" ");
+          if (combinedNote) {
+            const preview = document.createElement("div");
+            preview.className = "timeline-note-preview";
+            preview.textContent = combinedNote;
+            body.appendChild(preview);
+          }
+
+          item.appendChild(body);
+
+          const cacheKey = `${stop.name.toLowerCase()}|${stop.lat ?? ""}|${stop.lng ?? ""}`;
+          const cachedPhotos = photoCache.get(cacheKey);
+          const thumbUrl = stop.previewImage ?? cachedPhotos?.[0]?.url;
+          if (thumbUrl) {
+            const thumb = document.createElement("img");
+            thumb.src = thumbUrl;
+            thumb.alt = "";
+            thumb.loading = "lazy";
+            thumb.className = "timeline-thumb";
+            item.appendChild(thumb);
+          }
+
+          item.addEventListener("pointerenter", () => {
+            if (isRouted) mapApi?.setHoveredStop(stop.id);
+          });
+          item.addEventListener("pointerleave", () => {
+            if (isRouted) mapApi?.setHoveredStop(null);
+          });
+          item.addEventListener("click", () => openDetailSheet(stop.id, { focusSheet: false }));
+          item.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              openDetailSheet(stop.id, { focusSheet: true });
+            }
+          });
+
+          col.appendChild(item);
+        }
+        return col;
+      };
+
+      grid.append(buildIdeasCol("Places", places), buildIdeasCol("Food & Dining", foods));
+      stopListEl.appendChild(grid);
+      timelineScroll.scrollTop = prevScrollTop;
       return;
     }
 
-    let routedIdx = -1;
+    if (dayStops.length === 0) {
+      const ghostRow = document.createElement("div");
+      ghostRow.className = "timeline-row ghost-row";
+
+      const leftGhost = document.createElement("div");
+      leftGhost.className = "timeline-slot left";
+      const leftCard = document.createElement("div");
+      leftCard.className = "ghost-card";
+      const leftTitle = document.createElement("span");
+      leftTitle.className = "ghost-title";
+      leftTitle.textContent = "Places & stays";
+      const leftSub = document.createElement("span");
+      leftSub.className = "ghost-sub";
+      leftSub.textContent = "Sights, shops, hotels";
+      leftCard.append(leftTitle, leftSub);
+      leftGhost.appendChild(leftCard);
+
+      const spine = document.createElement("div");
+      spine.className = "timeline-spine ghost-spine";
+      const dot = document.createElement("span");
+      dot.className = "timeline-dot ghost-dot";
+      dot.setAttribute("aria-hidden", "true");
+      spine.appendChild(dot);
+
+      const rightGhost = document.createElement("div");
+      rightGhost.className = "timeline-slot right";
+      const rightCard = document.createElement("div");
+      rightCard.className = "ghost-card food";
+      const rightTitle = document.createElement("span");
+      rightTitle.className = "ghost-title";
+      rightTitle.textContent = "Food & dining";
+      const rightSub = document.createElement("span");
+      rightSub.className = "ghost-sub";
+      rightSub.textContent = "Cafes, restaurants, bars";
+      rightCard.append(rightTitle, rightSub);
+      rightGhost.appendChild(rightCard);
+
+      ghostRow.append(leftGhost, spine, rightGhost);
+
+      const emptyAction = document.createElement("div");
+      emptyAction.className = "empty-timeline-cta";
+      const hint = document.createElement("p");
+      hint.textContent =
+        "Paste a Google Maps link or search a place above. Tag it Food to place it on the right.";
+      const ctaBtn = document.createElement("button");
+      ctaBtn.type = "button";
+      ctaBtn.className = "ghost-cta-btn";
+      ctaBtn.append(createIcon("plus", 14), document.createTextNode("Add your first stop"));
+      ctaBtn.addEventListener("click", () => linkInput.focus());
+      emptyAction.append(hint, ctaBtn);
+
+      stopListEl.append(ghostRow, emptyAction);
+      return;
+    }
+
     let pinNumber = 0;
 
-    dayStops.forEach((stop, idx) => {
+    dayStops.forEach((stop) => {
       const isRouted = stop.lat !== null && stop.lng !== null;
-      if (isRouted) {
-        pinNumber++;
-        if (routedIdx >= 0 && mapVisible && currentRouteLegs[routedIdx]) {
-          const leg = currentRouteLegs[routedIdx];
-          if (leg) {
-            const legEl = document.createElement("div");
-            legEl.className = "leg-pill";
-            const km = (leg.distanceMeters / 1000).toFixed(1);
-            const mins = Math.max(1, Math.round(leg.durationSeconds / 60));
-            legEl.textContent = `${mins} min · ${km} km drive`;
-            stopListEl.appendChild(legEl);
-          }
-        }
-        routedIdx++;
-      }
+      if (isRouted) pinNumber++;
 
-      const isExpanded = expandAllStops || stop.id === expandedStopId;
+      const isFood = stop.tag === "food";
+      const row = document.createElement("div");
+      row.className = [
+        "timeline-row",
+        isFood ? "side-right" : "side-left",
+        stop.id === selectedStopId ? "selected" : "",
+        stop.id === highlightedStopId ? "remote-highlight" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      row.dataset.stopId = stop.id;
+
+      // Card
       const card = document.createElement("div");
       card.className = [
-        isExpanded ? "stop-card expanded" : "stop-card compact",
-        isRouted ? "" : "unpinned",
+        "timeline-card",
+        !isRouted ? "unpinned" : "",
         stop.tag ? `tag-${stop.tag}` : "",
       ]
         .filter(Boolean)
         .join(" ");
-      card.dataset.stopId = stop.id;
-      if (stop.id === activeStopId) card.classList.add("active");
-      if (stop.id === highlightedStopId) card.classList.add("remote-highlight");
+      card.setAttribute("role", "button");
+      card.setAttribute("tabindex", "0");
+      card.setAttribute("aria-label", `${stop.name}${stop.time ? `, ${stop.time}` : ""}`);
 
-      const combinedNote = [stop.description.trim(), stop.note.trim()].filter(Boolean).join("\n");
-      const showOutboundLink = isRouted || Boolean(stop.sourceUrl) || Boolean(stop.linkUrl);
-      const mapsLink = createMapsLinkElement(stop);
+      const cardTop = document.createElement("div");
+      cardTop.className = "timeline-card-top";
 
-      const summary = document.createElement("div");
-      summary.className = "stop-summary";
+      const main = document.createElement("div");
+      main.className = "timeline-card-main";
 
-      const handle = document.createElement("span");
-      handle.className = "drag-handle";
-      handle.appendChild(createIcon("grip", 14));
-      handle.title = "Drag to reorder";
-      handle.addEventListener("click", (e) => e.stopPropagation());
-
-      const num = document.createElement("span");
-      if (isRouted) {
-        num.className = "stop-num";
-        num.textContent = String(pinNumber);
-      } else {
-        num.className = "stop-num unpinned";
-        num.title = "No map pin";
-        num.appendChild(createIcon("note", 12));
-      }
-
-      const summaryMain = document.createElement("div");
-      summaryMain.className = "stop-summary-main";
-      const summaryTop = document.createElement("div");
-      summaryTop.className = "stop-summary-top";
+      const titleRow = document.createElement("div");
+      titleRow.className = "timeline-card-title-row";
+      const titleEl = document.createElement("span");
+      titleEl.className = "timeline-card-title";
+      titleEl.textContent = stop.name;
+      titleRow.appendChild(titleEl);
+      main.appendChild(titleRow);
 
       if (stop.time) {
-        const timePill = document.createElement("span");
-        timePill.className = "stop-time-pill";
-        timePill.textContent = stop.time;
-        summaryTop.appendChild(timePill);
+        const metaLine = document.createElement("div");
+        metaLine.className = "timeline-card-meta";
+        const inlineTime = document.createElement("span");
+        inlineTime.className = "mobile-inline-time";
+        inlineTime.textContent = stop.time;
+        metaLine.appendChild(inlineTime);
+        main.appendChild(metaLine);
       }
 
-      const titleSpan = document.createElement("span");
-      titleSpan.className = "stop-summary-title";
-      titleSpan.textContent = stop.name;
-      summaryTop.appendChild(titleSpan);
-      if (stop.tag) {
-        summaryTop.appendChild(createTagBadge(stop.tag));
-      }
-      summaryMain.appendChild(summaryTop);
-
-      if (combinedNote && !isExpanded) {
+      const combinedNote = [stop.description.trim(), stop.note.trim()].filter(Boolean).join(" ");
+      if (combinedNote) {
         const preview = document.createElement("div");
-        preview.className = "stop-note-preview";
-        preview.textContent = combinedNote.split("\n")[0] ?? "";
-        summaryMain.appendChild(preview);
+        preview.className = "timeline-note-preview";
+        preview.textContent = combinedNote;
+        main.appendChild(preview);
       }
 
-      if (stop.linkUrl) {
-        mapsLink.href = stop.linkUrl;
-        mapsLink.title = "Open link";
-        mapsLink.setAttribute("aria-label", `Open ${stop.name}`);
-      }
-      mapsLink.addEventListener("click", (e) => e.stopPropagation());
-
-      summary.append(handle, num, summaryMain);
+      cardTop.appendChild(main);
 
       const cacheKey = `${stop.name.toLowerCase()}|${stop.lat ?? ""}|${stop.lng ?? ""}`;
       const cachedPhotos = photoCache.get(cacheKey);
-      const miniThumbUrl = stop.previewImage ?? cachedPhotos?.[0]?.url;
-      if (!isExpanded && miniThumbUrl) {
-        const miniThumb = document.createElement("img");
-        miniThumb.src = miniThumbUrl;
-        miniThumb.alt = stop.name;
-        miniThumb.loading = "lazy";
-        miniThumb.className = "stop-thumb-mini";
-        summary.appendChild(miniThumb);
+      const thumbUrl = stop.previewImage ?? cachedPhotos?.[0]?.url;
+      if (thumbUrl) {
+        const thumb = document.createElement("img");
+        thumb.src = thumbUrl;
+        thumb.alt = "";
+        thumb.loading = "lazy";
+        thumb.className = "timeline-thumb";
+        cardTop.appendChild(thumb);
       }
 
-      const chevron = document.createElement("span");
-      chevron.className = "stop-chevron";
-      chevron.appendChild(createIcon(isExpanded ? "chevronUp" : "chevronDown", 15));
+      card.appendChild(cardTop);
 
-      if (showOutboundLink) {
-        summary.append(mapsLink, chevron);
-      } else {
-        summary.appendChild(chevron);
-      }
-      summary.addEventListener("click", () => {
-        activeStopId = stop.id;
-        if (expandAllStops) {
-          expandAllStops = false;
-          expandedStopId = null;
-          renderDayTabs();
-        } else {
-          expandedStopId = isExpanded ? null : stop.id;
-        }
-        renderStopList();
+      // Tactile hover sync with map
+      card.addEventListener("pointerenter", () => {
+        row.classList.add("is-hovered");
+        if (isRouted) mapApi?.setHoveredStop(stop.id);
       });
-      card.appendChild(summary);
+      card.addEventListener("pointerleave", () => {
+        row.classList.remove("is-hovered");
+        if (isRouted) mapApi?.setHoveredStop(null);
+      });
 
-      if (isExpanded) {
-        const details = document.createElement("div");
-        details.className = "stop-details";
-
-        const editHead = document.createElement("div");
-        editHead.className = "stop-edit-row";
-
-        const nameInput = document.createElement("input");
-        nameInput.type = "text";
-        nameInput.value = stop.name;
-        nameInput.addEventListener("change", () => {
-          const nextName = nameInput.value.trim();
-          if (nextName && nextName !== stop.name) {
-            sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { name: nextName } });
-          }
-        });
-
-        const timeInput = document.createElement("input");
-        timeInput.type = "text";
-        timeInput.inputMode = "numeric";
-        timeInput.maxLength = 5;
-        timeInput.placeholder = "HH:MM";
-        timeInput.className = "stop-time-input";
-        timeInput.title = "Optional 24h start time (e.g. 19:50)";
-        timeInput.value = stop.time ?? "";
-        timeInput.addEventListener("change", () => {
-          const raw = timeInput.value.trim();
-          let normalized = "";
-          if (raw) {
-            const m = raw.match(/^(\d{1,2}):?(\d{2})$/);
-            const hh = m ? Number(m[1]) : -1;
-            const mm = m ? Number(m[2]) : -1;
-            if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
-              normalized = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
-            } else {
-              timeInput.value = stop.time ?? "";
-              return;
-            }
-          }
-          timeInput.value = normalized;
-          if (normalized !== (stop.time ?? "")) {
-            sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { time: normalized } });
-          }
-        });
-
-        const daySelect = document.createElement("select");
-        daySelect.className = "stop-day-select";
-        daySelect.title = "Move to day";
-        const ideasOpt = document.createElement("option");
-        ideasOpt.value = "0";
-        ideasOpt.textContent = "Ideas";
-        if ((stop.day ?? 1) === 0) ideasOpt.selected = true;
-        daySelect.appendChild(ideasOpt);
-        for (let d = 1; d <= dayCount; d++) {
-          const opt = document.createElement("option");
-          opt.value = String(d);
-          opt.textContent = `Day ${d}`;
-          if (d === (stop.day ?? 1)) opt.selected = true;
-          daySelect.appendChild(opt);
+      card.addEventListener("click", () => {
+        openDetailSheet(stop.id, { focusSheet: false });
+      });
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openDetailSheet(stop.id, { focusSheet: true });
         }
-        daySelect.addEventListener("change", () => {
-          const nextDay = Number(daySelect.value);
-          if (Number.isInteger(nextDay) && nextDay !== (stop.day ?? 1)) {
-            sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { day: nextDay } });
-          }
-        });
+      });
 
-        const tagSelect = document.createElement("select");
-        tagSelect.className = "stop-tag-select";
-        tagSelect.title = "Tag";
-        const noneOpt = document.createElement("option");
-        noneOpt.value = "";
-        noneOpt.textContent = "Tag";
-        if (!stop.tag) noneOpt.selected = true;
-        tagSelect.appendChild(noneOpt);
-        for (const t of STOP_TAGS) {
-          const opt = document.createElement("option");
-          opt.value = t;
-          opt.textContent = TAG_LABELS[t] ?? t;
-          if (t === stop.tag) opt.selected = true;
-          tagSelect.appendChild(opt);
-        }
-        tagSelect.addEventListener("change", () => {
-          if (tagSelect.value !== (stop.tag ?? "")) {
-            sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { tag: tagSelect.value } });
-          }
-        });
-
-        editHead.append(nameInput, timeInput, tagSelect, daySelect);
-        details.appendChild(editHead);
-
-        const photoStrip = document.createElement("div");
-        photoStrip.className = "stop-photos";
-        details.appendChild(photoStrip);
-        ensurePhotosLoaded(stop, photoStrip);
-
-        const noteInput = document.createElement("textarea");
-        noteInput.rows = 2;
-        noteInput.placeholder = "Notes...";
-        noteInput.value = combinedNote;
-        const fitNote = () => {
-          noteInput.style.height = "auto";
-          noteInput.style.height = `${noteInput.scrollHeight}px`;
-        };
-        noteInput.addEventListener("input", fitNote);
-        requestAnimationFrame(fitNote);
-        noteInput.addEventListener("change", () => {
-          if (noteInput.value !== combinedNote) {
-            if (stop.description) {
-              sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { description: "" } });
-            }
-            sync?.sendOp({ type: "setNote", stopId: stop.id, note: noteInput.value });
-          }
-        });
-
-        const actions = document.createElement("div");
-        actions.className = "stop-actions";
-
-        const upBtn = document.createElement("button");
-        upBtn.type = "button";
-        upBtn.append(createIcon("arrowUp", 13), document.createTextNode(" Up"));
-        upBtn.disabled = idx === 0;
-        upBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const prevTwo = idx >= 2 ? dayStops[idx - 2] : undefined;
-          let afterId: string | null = null;
-          if (prevTwo) {
-            afterId = prevTwo.id;
-          } else {
-            const firstInDay = dayStops[0];
-            const globalIdx = firstInDay ? currentTrip.stops.findIndex((s) => s.id === firstInDay.id) : 0;
-            afterId = globalIdx > 0 ? (currentTrip.stops[globalIdx - 1]?.id ?? null) : null;
-          }
-          sync?.sendOp({ type: "moveStop", stopId: stop.id, afterId });
-        });
-
-        const downBtn = document.createElement("button");
-        downBtn.type = "button";
-        downBtn.append(createIcon("arrowDown", 13), document.createTextNode(" Down"));
-        downBtn.disabled = idx === dayStops.length - 1;
-        downBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const next = dayStops[idx + 1];
-          if (next) sync?.sendOp({ type: "moveStop", stopId: stop.id, afterId: next.id });
-        });
-
-        const focusBtn = document.createElement("button");
-        focusBtn.type = "button";
-        focusBtn.append(createIcon("pin", 13), document.createTextNode(" Pin"));
-        focusBtn.style.display = stop.lat === null ? "none" : "";
-        focusBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          activeStopId = stop.id;
-          if (!mapVisible) {
-            setMapVisible(true, stop.id);
-          } else if (window.matchMedia("(max-width: 900px)").matches) {
-            setMapVisible(true, stop.id);
-          } else {
-            mapApi?.focusStop(stop.id);
-          }
-        });
-
-        const addrRow = document.createElement("div");
-        addrRow.className = "stop-address-row";
-
-        const addrInput = document.createElement("input");
-        addrInput.type = "text";
-        addrInput.placeholder = "Paste Google Maps link or search address...";
-        addrInput.value = stop.sourceUrl ?? stop.linkUrl ?? "";
-
-        const addrSaveBtn = document.createElement("button");
-        addrSaveBtn.type = "button";
-        addrSaveBtn.className = "primary";
-        addrSaveBtn.textContent = "Save";
-
-        const saveAddress = async () => {
-          const val = addrInput.value.trim();
-          if (!val) {
-            sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { sourceUrl: "", linkUrl: "" } });
-            return;
-          }
-          addrSaveBtn.disabled = true;
-          const url = extractGoogleMapsUrl(val);
-          if (url && isGoogleMapsUrl(url)) {
-            try {
-              const res = await fetch("/api/resolve", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ text: url }),
-              });
-              const data = (await res.json()) as { stops?: ResolvedStop[] };
-              const resolved = data.stops?.[0];
-              let lat = resolved?.lat ?? null;
-              let lng = resolved?.lng ?? null;
-              let approximate = false;
-              if ((lat === null || lng === null) && resolved?.name) {
-                const geo = await geocodeName(resolved.name);
-                if (geo) {
-                  lat = geo.lat;
-                  lng = geo.lng;
-                  approximate = true;
-                }
-              }
-              sync?.sendOp({
-                type: "updateStop",
-                stopId: stop.id,
-                patch: {
-                  sourceUrl: url,
-                  ...(lat !== null && lng !== null ? { lat, lng, approximate } : {}),
-                },
-              });
-              setStatus("Updated stop address");
-            } catch {
-              setStatus("Failed to resolve Maps link", true);
-            }
-          } else if (url) {
-            sync?.sendOp({ type: "updateStop", stopId: stop.id, patch: { linkUrl: url } });
-            setStatus("Updated link");
-          } else {
-            const geo = await geocodeName(val);
-            if (geo) {
-              sync?.sendOp({
-                type: "updateStop",
-                stopId: stop.id,
-                patch: { lat: geo.lat, lng: geo.lng, approximate: true, sourceUrl: "" },
-              });
-              setStatus("Updated location pin");
-            } else {
-              setStatus("Address not found", true);
-            }
-          }
-          addrSaveBtn.disabled = false;
-        };
-
-        addrSaveBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          void saveAddress();
-        });
-        addrInput.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            void saveAddress();
-          }
-        });
-        addrRow.append(addrInput, addrSaveBtn);
-
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "danger";
-        delBtn.append(createIcon("trash", 13), document.createTextNode(" Remove"));
-        delBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          sync?.sendOp({ type: "removeStop", stopId: stop.id });
-        });
-
-        actions.append(upBtn, downBtn, focusBtn, delBtn);
-        details.append(noteInput);
-        const noteUrl = extractGoogleMapsUrl(combinedNote);
-        if (noteUrl && (noteUrl.startsWith("https://") || noteUrl.startsWith("http://"))) {
-          const linkCard = document.createElement("a");
-          linkCard.className = "note-link-preview";
-          linkCard.href = noteUrl;
-          linkCard.target = "_blank";
-          linkCard.rel = "noopener noreferrer";
-          linkCard.addEventListener("click", (e) => e.stopPropagation());
-          details.appendChild(linkCard);
-          ensureLinkPreview(noteUrl, linkCard);
-        }
-        details.append(addrRow, actions);
-        card.appendChild(details);
+      // Opposite-side time slot
+      const opposite = document.createElement("div");
+      opposite.className = isFood ? "timeline-opposite align-right" : "timeline-opposite align-left";
+      if (stop.time) {
+        const timeEl = document.createElement("span");
+        timeEl.className = "timeline-time";
+        timeEl.textContent = stop.time;
+        opposite.appendChild(timeEl);
       }
 
-      stopListEl.appendChild(card);
+      // Center Spine + Dot
+      const spine = document.createElement("div");
+      spine.className = "timeline-spine";
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = [
+        "timeline-dot",
+        !isRouted ? "unpinned" : "",
+        isFood ? "food" : "",
+        stop.approximate ? "approximate" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      dot.title = isRouted ? `Stop ${pinNumber}: ${stop.name}` : stop.name;
+      dot.setAttribute("aria-label", `Open details for ${stop.name}`);
+      dot.addEventListener("click", () => openDetailSheet(stop.id, { focusSheet: false }));
+      spine.appendChild(dot);
+
+      const leftSlot = document.createElement("div");
+      leftSlot.className = "timeline-slot left";
+      const rightSlot = document.createElement("div");
+      rightSlot.className = "timeline-slot right";
+
+      if (isFood) {
+        leftSlot.appendChild(opposite);
+        rightSlot.appendChild(card);
+      } else {
+        leftSlot.appendChild(card);
+        rightSlot.appendChild(opposite);
+      }
+
+      row.append(leftSlot, spine, rightSlot);
+      stopListEl.appendChild(row);
     });
+
+    timelineScroll.scrollTop = prevScrollTop;
+  }
+
+  function syncDayView(opts?: { fitMap?: boolean; preserveFocus?: boolean }) {
+    renderDayTabs();
+    renderDayNoteDrawer(opts?.preserveFocus ?? false);
+    renderWhiteboard();
+    renderStopList();
+    if (selectedStopId) {
+      renderDetailSheet();
+    }
+    if (mapVisible && mapApi) {
+      const stops = getDayStops();
+      mapApi.renderStops(stops, {
+        ...(opts?.fitMap ? { fit: true } : {}),
+        paddingLeftPx: getSidebarPaddingLeft(),
+      });
+      mapApi.setActiveStop(selectedStopId);
+      refreshRoute(stops);
+    }
   }
 
   function applyState(trip: Trip, history: HistoryEntry[]) {
     currentTrip = trip;
     historyList = history;
+    undoInFlight = false;
     undoBtn.disabled = historyList.length === 0;
-    tripTitleInput.value = trip.title ?? "";
-    startDateInput.value = trip.startDate ?? "";
+    if (document.activeElement !== tripTitleInput) {
+      tripTitleInput.value = trip.title ?? "";
+    }
+    if (document.activeElement !== startDateInput) {
+      startDateInput.value = trip.startDate ?? "";
+    }
     document.title = trip.title ? `${trip.title} — Triplan` : "Triplan";
     const dayCount = getDayCount();
-    if (pendingSelectNewDay) {
-      activeDay = dayCount;
-      pendingSelectNewDay = false;
-    } else if (activeDay > dayCount) {
+    if (activeDay > dayCount) {
       activeDay = dayCount;
     }
-    syncDayView();
+    syncDayView({ preserveFocus: true });
   }
 
   function extractTargetStopId(op: Operation): string | null {
@@ -1913,10 +2879,15 @@ function renderTrip(tripId: string): void {
       applyState(trip, history);
     },
     onRemoteOp(trip, history, op, _by, isSelf) {
+      if (isSelf && op.type === "undo") {
+        showToast("Undid last change");
+      }
       if (!isSelf) {
         highlightedStopId = extractTargetStopId(op);
+        if (highlightTimer !== null) clearTimeout(highlightTimer);
         if (highlightedStopId) {
-          setTimeout(() => {
+          highlightTimer = window.setTimeout(() => {
+            highlightTimer = null;
             highlightedStopId = null;
             renderStopList();
           }, 1500);
@@ -1925,13 +2896,20 @@ function renderTrip(tripId: string): void {
       applyState(trip, history);
     },
     onPresence(count) {
-      presenceText.textContent = `Live · ${count}`;
+      presenceText.textContent = String(count);
+      const label = `${count} online`;
+      presenceBadge.title = label;
+      presenceBadge.setAttribute("aria-label", label);
     },
     onStatus(text, isError) {
       if (isError) {
-        setStatus(text, true);
+        undoInFlight = false;
+        undoBtn.disabled = historyList.length === 0;
+        showToast(text, true);
       } else if (text === "Reconnecting...") {
-        setStatus(text, false);
+        presenceText.textContent = "…";
+        presenceBadge.title = "Reconnecting…";
+        presenceBadge.setAttribute("aria-label", "Reconnecting");
       }
     },
   });
