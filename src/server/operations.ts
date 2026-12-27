@@ -76,6 +76,9 @@ function rowToStop(row: StopRow): Stop {
   if (row.tag) {
     stop.tag = row.tag;
   }
+  if (row.backup !== null && row.backup !== undefined) {
+    stop.backup = row.backup === 1;
+  }
   if (row.whiteboard !== null && row.whiteboard !== undefined) {
     stop.whiteboard = row.whiteboard === 1;
   }
@@ -189,6 +192,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
            day = COALESCE(?, day),
            time = COALESCE(?, time),
            tag = COALESCE(?, tag),
+           backup = COALESCE(?, backup),
            whiteboard = COALESCE(?, whiteboard)
          WHERE trip_id = ? AND id = ?`,
       ).run(
@@ -204,6 +208,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
         inverse.patch.day ?? null,
         inverse.patch.time ?? null,
         inverse.patch.tag ?? null,
+        inverse.patch.backup === undefined ? null : inverse.patch.backup ? 1 : 0,
         inverse.patch.whiteboard === undefined ? null : inverse.patch.whiteboard ? 1 : 0,
         tripId,
         inverse.stopId,
@@ -269,8 +274,8 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
         }
       }
       const upsert = db.prepare(
-        `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, whiteboard, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, backup, whiteboard, deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
          ON CONFLICT(trip_id, id) DO UPDATE SET
            position = excluded.position,
            name = excluded.name,
@@ -286,6 +291,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
            day = excluded.day,
            time = excluded.time,
            tag = excluded.tag,
+           backup = excluded.backup,
            whiteboard = excluded.whiteboard,
            deleted = 0`,
       );
@@ -307,6 +313,7 @@ function applyInverse(db: Database.Database, tripId: string, inverse: InverseAct
           s.day ?? 1,
           s.time ?? "",
           s.tag ?? "",
+          s.backup === undefined ? null : s.backup ? 1 : 0,
           s.whiteboard === undefined ? null : s.whiteboard ? 1 : 0,
         );
       });
@@ -389,8 +396,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         }
         const nextOrder = insertStopAt(orderedIds, op.stop.id, op.afterId);
         db.prepare(
-          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, whiteboard, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, backup, whiteboard, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         ).run(
           tripId,
           op.stop.id,
@@ -408,6 +415,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           stopDay,
           op.stop.time ?? "",
           op.stop.tag ?? "",
+          op.stop.backup === undefined ? null : op.stop.backup ? 1 : 0,
           op.stop.whiteboard === undefined ? null : op.stop.whiteboard ? 1 : 0,
         );
         reindexActiveStops(db, tripId, nextOrder);
@@ -461,6 +469,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         }
         if (op.patch.time !== undefined) oldPatch.time = target.time ?? "";
         if (op.patch.tag !== undefined) oldPatch.tag = target.tag ?? "";
+        if (op.patch.backup !== undefined) oldPatch.backup = target.backup === 1;
         if (op.patch.whiteboard !== undefined) oldPatch.whiteboard = target.whiteboard === 1;
 
         db.prepare(
@@ -475,6 +484,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
              day = COALESCE(?, day),
              time = COALESCE(?, time),
              tag = COALESCE(?, tag),
+             backup = COALESCE(?, backup),
              whiteboard = COALESCE(?, whiteboard)
            WHERE trip_id = ? AND id = ?`,
         ).run(
@@ -490,6 +500,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
           op.patch.day ?? null,
           op.patch.time ?? null,
           op.patch.tag ?? null,
+          op.patch.backup === undefined ? null : op.patch.backup ? 1 : 0,
           op.patch.whiteboard === undefined ? null : op.patch.whiteboard ? 1 : 0,
           tripId,
           op.stopId,
@@ -666,8 +677,8 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
         }
         db.prepare("UPDATE stops SET deleted = 1 WHERE trip_id = ?").run(tripId);
         const upsert = db.prepare(
-          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, whiteboard, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+          `INSERT INTO stops (trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, backup, whiteboard, deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
            ON CONFLICT(trip_id, id) DO UPDATE SET
              position = excluded.position,
              name = excluded.name,
@@ -683,6 +694,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
              day = excluded.day,
              time = excluded.time,
              tag = excluded.tag,
+             backup = excluded.backup,
              whiteboard = excluded.whiteboard,
              deleted = 0`,
         );
@@ -704,6 +716,7 @@ export function applyOperation(db: Database.Database, tripId: string, op: Operat
             s.day ?? 1,
             s.time ?? "",
             s.tag ?? "",
+            s.backup === undefined ? null : s.backup ? 1 : 0,
             s.whiteboard === undefined ? null : s.whiteboard ? 1 : 0,
           );
         });

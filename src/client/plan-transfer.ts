@@ -1,6 +1,16 @@
-import { STOP_TAGS, type Operation, type Stop, type StopTag, type Trip } from "../shared/types.js";
+import {
+  CATEGORY_TAGS,
+  isBackupStop,
+  STOP_TAGS,
+  type CategoryTag,
+  type Operation,
+  type Stop,
+  type StopTag,
+  type Trip,
+} from "../shared/types.js";
 
 const VALID_TAGS = new Set<string>(STOP_TAGS);
+const VALID_CATEGORY_TAGS = new Set<string>(CATEGORY_TAGS);
 const MAX_STOPS = 200;
 const MAX_NAME_LEN = 300;
 const MAX_NOTE_LEN = 10000;
@@ -9,7 +19,8 @@ const MAX_TIME_LEN = 20;
 export interface PlanStopPayload {
   id?: string;
   name: string;
-  tag?: StopTag;
+  tag?: CategoryTag;
+  backup?: boolean;
   time?: string;
   note?: string;
   coords?: [number, number];
@@ -103,13 +114,21 @@ function dayLabel(day: number): string {
   return day === 0 ? "Ideas" : `Day ${day}`;
 }
 
+function normalizeCategoryTag(raw: unknown): CategoryTag | undefined {
+  if (typeof raw !== "string") return undefined;
+  const lowered = raw.trim().toLowerCase();
+  if (VALID_CATEGORY_TAGS.has(lowered)) return lowered as CategoryTag;
+  return undefined;
+}
+
 function formatStopForExport(stop: Stop): PlanStopPayload {
   const out: PlanStopPayload = {
     id: stop.id,
     name: stop.name,
   };
-  const tag = normalizeTag(stop.tag);
+  const tag = normalizeCategoryTag(stop.tag);
   if (tag) out.tag = tag;
+  if (isBackupStop(stop)) out.backup = true;
   if (stop.time?.trim()) out.time = stop.time.trim();
   if (stop.note.trim()) out.note = stop.note.trim();
   if (stop.lat !== null && stop.lng !== null) {
@@ -198,10 +217,11 @@ export function buildExportPrompt(trip: Trip): string {
 
     return [
       "I'm planning a trip in Triplan. When I share my destination and preferences below, reply with a JSON code block in this exact format so I can import it directly:",
-      '- Valid "tag" values: "food", "sight", "shop", "transit", "hotel", "backup".',
+      '- Valid "tag" values: "food", "sight", "shop", "transit", "hotel".',
+      '- Add "backup": true on optional/candidate stops inside a day (keeps their category and skips them from the route).',
       '- Only include "time" (24h "HH:MM") when a specific time is planned.',
       '- Include a specific "query" (e.g. "Senso-ji Temple, Tokyo") on every stop so Triplan can pin it on the map automatically.',
-      '- Put optional/backup stops in "ideas".',
+      '- Put unassigned spots in "ideas".',
       "",
       "```json",
       JSON.stringify(template, null, 2),
@@ -215,7 +235,8 @@ export function buildExportPrompt(trip: Trip): string {
     "",
     "When I ask for changes, reply with a JSON code block in this exact same format so I can merge it back into Triplan:",
     '- Keep each existing stop\'s "id" when keeping, editing, or moving it (preserves its pin, links, and photos).',
-    '- Valid "tag" values: "food", "sight", "shop", "transit", "hotel", "backup".',
+    '- Valid "tag" values: "food", "sight", "shop", "transit", "hotel".',
+    '- Add "backup": true on optional/candidate stops inside a day (keeps their category and skips them from the route).',
     '- Only include "time" (24h "HH:MM") when a specific time is planned.',
     '- "coords" is read-only context so you can optimize route geography and spot misplaced pins.',
     '- For any new stop—or to re-pin an existing stop (add "repin": true)—include a specific "query" (e.g. "Ichiran Shibuya, Tokyo") so Triplan pins it automatically.',
@@ -266,7 +287,14 @@ function parsePlanStop(raw: unknown): PlanStopPayload | null {
     stop.id = raw.id.trim();
   }
   const tag = normalizeTag(raw.tag);
-  if (tag) stop.tag = tag;
+  if (tag === "backup") {
+    stop.backup = true;
+  } else if (tag) {
+    stop.tag = tag;
+  }
+  if (raw.backup === true) {
+    stop.backup = true;
+  }
   if (typeof raw.time === "string") {
     const t = raw.time.trim().slice(0, MAX_TIME_LEN);
     if (t) stop.time = t;
@@ -437,10 +465,15 @@ function describeStopEdits(existing: Stop, incoming: PlanStopPayload): string[] 
   if (incoming.name !== existing.name) {
     parts.push(`Renamed from "${existing.name}"`);
   }
-  const prevTag = normalizeTag(existing.tag) ?? "";
+  const prevTag = normalizeCategoryTag(existing.tag) ?? "";
   const nextTag = incoming.tag ?? "";
   if (prevTag !== nextTag) {
     parts.push(`Category: ${prevTag || "none"} → ${nextTag || "none"}`);
+  }
+  const prevBackup = isBackupStop(existing);
+  const nextBackup = Boolean(incoming.backup);
+  if (prevBackup !== nextBackup) {
+    parts.push(nextBackup ? "Marked as backup" : "Promoted to planned");
   }
   const prevTime = existing.time?.trim() ?? "";
   const nextTime = incoming.time ?? "";
@@ -749,6 +782,7 @@ export function buildMergedReplaceOp(
       name: inc.name,
       note: inc.note ?? "",
       day: targetDay,
+      backup: Boolean(inc.backup),
       ...(pin ? { lat: pin.lat, lng: pin.lng, approximate: pin.approximate } : {}),
     };
     if (inc.tag) next.tag = inc.tag;
@@ -770,6 +804,7 @@ export function buildMergedReplaceOp(
       lng: pin ? pin.lng : null,
       approximate: pin ? pin.approximate : false,
       day: targetDay,
+      ...(inc.backup ? { backup: true } : {}),
     };
     if (inc.tag) next.tag = inc.tag;
     if (inc.time) next.time = inc.time;

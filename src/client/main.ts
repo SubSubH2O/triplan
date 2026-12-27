@@ -2,8 +2,7 @@ import "./styles.css";
 import Sortable from "sortablejs";
 import { extractGoogleMapsUrl } from "../parser/extract-url.js";
 import type { GeoResult, RouteResult } from "../providers/types.js";
-import { STOP_TAGS, type Operation, type Stop, type Trip } from "../shared/types.js";
-import { buildMarkdownPlan, buildPrintableHtml } from "./export.js";
+import { CATEGORY_TAGS, isBackupStop, type Operation, type Stop, type Trip } from "../shared/types.js";
 import { createIcon } from "./icons.js";
 import { createTripMap, type TripMap } from "./map.js";
 import { createMapsLinkElement } from "./maps-link-el.js";
@@ -76,13 +75,6 @@ function isGoogleMapsUrl(urlStr: string): boolean {
   } catch {
     return false;
   }
-}
-
-function createTagBadge(tag: string): HTMLSpanElement {
-  const span = document.createElement("span");
-  span.className = `stop-tag-pill tag-${tag}`;
-  span.textContent = TAG_LABELS[tag] ?? tag;
-  return span;
 }
 
 function haversineMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
@@ -236,7 +228,8 @@ function renderTrip(tripId: string): void {
   let historyList: HistoryEntry[] = [];
   let activeDay = 1;
   let dayNoteOpen = false;
-  let whiteboardCollapsed = true;
+  let showBackups = true;
+  let thumbGeneration = 0;
   let selectedStopId: string | null = null;
   let renderedDetailStopId: string | null = null;
   let detailRefs: {
@@ -245,6 +238,8 @@ function renderTrip(tripId: string): void {
     nameInput: HTMLInputElement;
     daySelect: HTMLSelectElement;
     timeInput: HTMLInputElement;
+    plannedBtn: HTMLButtonElement;
+    backupBtn: HTMLButtonElement;
     tagButtons: Map<string, HTMLButtonElement>;
     noteInput: HTMLTextAreaElement;
     upBtn: HTMLButtonElement;
@@ -280,10 +275,13 @@ function renderTrip(tripId: string): void {
     return (s.day ?? 1) === -1 || (Boolean(s.linkUrl) && s.lat === null);
   }
 
-  function getWhiteboardStops(day = activeDay): Stop[] {
+  function getWhiteboardStops(day?: number): Stop[] {
+    if (day === undefined || day === 0) {
+      return currentTrip.stops.filter((s) => isWhiteboardStop(s));
+    }
     return currentTrip.stops.filter((s) => {
       if (!isWhiteboardStop(s)) return false;
-      const d = (s.day ?? 1) === -1 ? 0 : (s.day ?? 1);
+      const d = (s.day ?? 0) <= 0 ? 0 : (s.day ?? 0);
       return d === day;
     });
   }
@@ -292,10 +290,16 @@ function renderTrip(tripId: string): void {
     return currentTrip.stops.filter((s) => !isWhiteboardStop(s) && (s.day ?? 1) === day);
   }
 
+  function getVisibleDayStops(day = activeDay): Stop[] {
+    const stops = getDayStops(day);
+    if (showBackups || day === 0) return stops;
+    return stops.filter((s) => !isBackupStop(s));
+  }
+
   function getStopNumber(stopId: string, dayStops = getDayStops()): number | null {
     let n = 0;
     for (const s of dayStops) {
-      if (s.lat !== null && s.lng !== null) {
+      if (s.lat !== null && s.lng !== null && !isBackupStop(s)) {
         n++;
         if (s.id === stopId) return n;
       }
@@ -484,26 +488,6 @@ function renderTrip(tripId: string): void {
   tripMetaStrip.append(dateWrap, routeBar);
   tripHero.append(tripTitleInput, tripMetaStrip);
 
-  function openPrintView() {
-    const win = window.open("", "_blank");
-    if (win) {
-      win.document.write(buildPrintableHtml(currentTrip.stops));
-      win.document.close();
-      win.print();
-    }
-  }
-
-  function downloadMarkdown() {
-    const blob = new Blob([buildMarkdownPlan(currentTrip.stops)], { type: "text/markdown" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `triplan-${tripId.slice(0, 8)}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast("Downloaded Markdown itinerary");
-  }
-
   function openTransferModal(initialTab: "export" | "import") {
     const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const backdrop = document.createElement("div");
@@ -636,29 +620,7 @@ function renderTrip(tripId: string): void {
     previewPre.textContent = exportText;
     previewDetails.append(previewSummary, previewPre);
 
-    const secondaryExports = document.createElement("div");
-    secondaryExports.className = "transfer-secondary-row";
-
-    const mdBtn = document.createElement("button");
-    mdBtn.type = "button";
-    mdBtn.className = "transfer-secondary-btn";
-    mdBtn.append(createIcon("note", 13), document.createTextNode("Download Markdown"));
-    mdBtn.addEventListener("click", () => {
-      downloadMarkdown();
-      close();
-    });
-
-    const printBtn = document.createElement("button");
-    printBtn.type = "button";
-    printBtn.className = "transfer-secondary-btn";
-    printBtn.append(createIcon("export", 13), document.createTextNode("Print / Save PDF"));
-    printBtn.addEventListener("click", () => {
-      close();
-      openPrintView();
-    });
-
-    secondaryExports.append(mdBtn, printBtn);
-    exportPanel.append(exportDesc, copyPlanBtn, previewDetails, secondaryExports);
+    exportPanel.append(exportDesc, copyPlanBtn, previewDetails);
 
     // Import Panel
     const importPanel = document.createElement("div");
@@ -1068,16 +1030,6 @@ function renderTrip(tripId: string): void {
 
   pasteBox.append(capturePill, suggestionsEl, manualRow, statusEl);
 
-  // Per-day Whiteboard collapsible tray (only visible when toggled open or in desktop no-map mode)
-  const whiteboardPanel = document.createElement("section");
-  whiteboardPanel.className = "whiteboard-panel";
-  whiteboardPanel.style.display = "none";
-  const whiteboardHeaderEl = document.createElement("div");
-  whiteboardHeaderEl.className = "whiteboard-header";
-  const whiteboardListEl = document.createElement("div");
-  whiteboardListEl.className = "whiteboard-list";
-  whiteboardPanel.append(whiteboardHeaderEl, whiteboardListEl);
-
   // 2-sided chronological timeline scroll container
   const timelineScroll = document.createElement("div");
   timelineScroll.className = "timeline-scroll";
@@ -1091,6 +1043,12 @@ function renderTrip(tripId: string): void {
     if (newIdx > 0) {
       return orderedIds[newIdx - 1] ?? null;
     }
+    const visibleStops = getVisibleDayStops();
+    const firstVisibleStop = visibleStops.find((s) => s.id !== movedId);
+    if (firstVisibleStop) {
+      const globalIdx = currentTrip.stops.findIndex((s) => s.id === firstVisibleStop.id);
+      return globalIdx > 0 ? (currentTrip.stops[globalIdx - 1]?.id ?? null) : null;
+    }
     const dayStops = getDayStops();
     const firstDayStop = dayStops.find((s) => s.id !== movedId);
     if (firstDayStop) {
@@ -1101,9 +1059,8 @@ function renderTrip(tripId: string): void {
   }
 
   const stopSortable = Sortable.create(stopListEl, {
-    group: "day-items",
     animation: 180,
-    draggable: ".timeline-row:not(.ghost-row), .wb-card",
+    draggable: ".timeline-row:not(.ghost-row)",
     delay: 180,
     delayOnTouchOnly: true,
     touchStartThreshold: 6,
@@ -1111,28 +1068,6 @@ function renderTrip(tripId: string): void {
     dragClass: "sortable-drag",
     onStart() {
       isDragging = true;
-    },
-    onAdd(evt) {
-      isDragging = false;
-      const movedId = (evt.item as HTMLElement).dataset.stopId;
-      if (movedId) {
-        const rows = Array.from(stopListEl.querySelectorAll<HTMLElement>("[data-stop-id]"));
-        const idx = rows.findIndex((el) => el.dataset.stopId === movedId);
-        const afterId = activeDay === 0 ? undefined : computeStopAfterId(movedId, Math.max(0, idx));
-        queueMicrotask(() => {
-          dispatchOp({ type: "updateStop", stopId: movedId, patch: { whiteboard: false, day: activeDay } });
-          if (afterId !== undefined) {
-            dispatchOp({ type: "moveStop", stopId: movedId, afterId });
-          }
-        });
-      }
-      if (pendingRender) {
-        pendingRender = false;
-        queueMicrotask(() => {
-          renderWhiteboard();
-          renderStopList();
-        });
-      }
     },
     onEnd(evt) {
       isDragging = false;
@@ -1147,55 +1082,6 @@ function renderTrip(tripId: string): void {
       }
       if (pendingRender) {
         pendingRender = false;
-        renderWhiteboard();
-        renderStopList();
-      }
-    },
-  });
-
-  const wbSortable = Sortable.create(whiteboardListEl, {
-    group: "day-items",
-    animation: 180,
-    draggable: ".wb-card, .timeline-row:not(.ghost-row)",
-    handle: ".drag-handle",
-    ghostClass: "sortable-ghost",
-    dragClass: "sortable-drag",
-    onStart() {
-      isDragging = true;
-    },
-    onAdd(evt) {
-      isDragging = false;
-      const movedId = (evt.item as HTMLElement).dataset.stopId;
-      if (movedId) {
-        queueMicrotask(() => {
-          if (selectedStopId === movedId) closeDetailSheet(false);
-          dispatchOp({ type: "updateStop", stopId: movedId, patch: { whiteboard: true, day: activeDay } });
-        });
-      }
-      if (pendingRender) {
-        pendingRender = false;
-        queueMicrotask(() => {
-          renderWhiteboard();
-          renderStopList();
-        });
-      }
-    },
-    onEnd(evt) {
-      isDragging = false;
-      if (evt.from === evt.to && evt.oldIndex !== evt.newIndex) {
-        const orderedIds = Array.from(whiteboardListEl.querySelectorAll<HTMLElement>("[data-stop-id]"))
-          .map((el) => el.dataset.stopId)
-          .filter((id): id is string => Boolean(id));
-        const movedId = (evt.item as HTMLElement).dataset.stopId;
-        const idx = movedId ? orderedIds.indexOf(movedId) : -1;
-        if (movedId && idx !== -1) {
-          const afterId = idx > 0 ? (orderedIds[idx - 1] ?? null) : null;
-          dispatchOp({ type: "moveStop", stopId: movedId, afterId });
-        }
-      }
-      if (pendingRender) {
-        pendingRender = false;
-        renderWhiteboard();
         renderStopList();
       }
     },
@@ -1269,8 +1155,8 @@ function renderTrip(tripId: string): void {
   axisRight.textContent = "Food & Dining";
   timelineAxis.append(axisLeft, axisCenter, axisRight);
 
-  timelineScroll.append(dayTitleRow, timelineAxis, stopListEl);
-  sidebar.append(utilityBar, tripHero, dayBar, pasteBox, dayNoteDrawer, whiteboardPanel, timelineScroll);
+  timelineScroll.append(dayTitleRow, dayNoteDrawer, timelineAxis, stopListEl);
+  sidebar.append(utilityBar, tripHero, dayBar, pasteBox, timelineScroll);
 
   // Map Pane
   const mapPane = document.createElement("main");
@@ -1368,11 +1254,10 @@ function renderTrip(tripId: string): void {
 
     if (visible) {
       ensureMapInitialized();
-      const stops = getDayStops();
+      const stops = getVisibleDayStops();
       mapApi?.renderStops(stops, { paddingLeftPx: getSidebarPaddingLeft() });
       mapApi?.setActiveStop(selectedStopId);
       refreshRoute(stops, { forceApply: true });
-      renderWhiteboard();
       if (mapResizeTimer !== null) clearTimeout(mapResizeTimer);
       mapResizeTimer = window.setTimeout(() => {
         mapResizeTimer = null;
@@ -1395,7 +1280,6 @@ function renderTrip(tripId: string): void {
       routeBar.style.display = "none";
       routeBar.innerHTML = "";
       mapSummaryChip.style.display = "none";
-      renderWhiteboard();
       renderStopList();
     }
   }
@@ -1494,7 +1378,7 @@ function renderTrip(tripId: string): void {
     window.removeEventListener("keydown", onGlobalKeyDown);
     document.removeEventListener("click", onGlobalClick);
     stopSortable.destroy();
-    wbSortable.destroy();
+    thumbGeneration++;
     if (searchTimer !== null) clearTimeout(searchTimer);
     if (routeDebounceTimer !== null) clearTimeout(routeDebounceTimer);
     if (toastTimer !== null) clearTimeout(toastTimer);
@@ -1659,10 +1543,9 @@ function renderTrip(tripId: string): void {
           linkUrl: preview.url,
           ...(preview.image ? { previewImage: preview.image } : {}),
         };
-        whiteboardCollapsed = false;
         dispatchOp({ type: "addStop", stop });
         linkInput.value = "";
-        showToast("Saved link to whiteboard");
+        showToast(activeDay === 0 ? "Saved link to Ideas" : `Saved link to Day ${activeDay}`);
       } catch {
         setInlineError("Could not load link preview. Check the URL and try again.");
       } finally {
@@ -1847,7 +1730,8 @@ function renderTrip(tripId: string): void {
 
   function refreshRoute(stops: Stop[], opts?: { forceApply?: boolean }) {
     const routed = stops.filter(
-      (s): s is Stop & { lat: number; lng: number } => s.lat !== null && s.lng !== null,
+      (s): s is Stop & { lat: number; lng: number } =>
+        s.lat !== null && s.lng !== null && !isBackupStop(s),
     );
 
     if (activeDay === 0 || routed.length < 2) {
@@ -2133,28 +2017,6 @@ function renderTrip(tripId: string): void {
       activeTabEl.scrollIntoView({ inline: "nearest", block: "nearest" });
     }
 
-    const sortTimeBtn = document.createElement("button");
-    sortTimeBtn.type = "button";
-    sortTimeBtn.className = "day-action-btn";
-    sortTimeBtn.title = "Sort stops by time";
-    sortTimeBtn.style.display = activeDay === 0 ? "none" : "";
-    sortTimeBtn.append(createIcon("sort", 13), document.createTextNode("Sort"));
-    sortTimeBtn.disabled = getDayStops(activeDay).length < 2;
-    sortTimeBtn.addEventListener("click", () => {
-      const dayStops = getDayStops(activeDay);
-      const timed = dayStops
-        .filter((s) => Boolean(s.time))
-        .sort((a, b) => (a.time ?? "").localeCompare(b.time ?? ""));
-      const timeless = dayStops.filter((s) => !s.time);
-      const sortedDay = [...timed, ...timeless];
-      let cursor = 0;
-      const nextStops = currentTrip.stops.map((s) =>
-        !isWhiteboardStop(s) && (s.day ?? 1) === activeDay ? (sortedDay[cursor++] ?? s) : s,
-      );
-      dispatchOp({ type: "replaceTrip", stops: nextStops });
-      showToast("Sorted stops by time");
-    });
-
     const hasNote = Boolean(currentTrip.dayNotes?.[activeDay]?.trim());
     const noteToggleBtn = document.createElement("button");
     noteToggleBtn.type = "button";
@@ -2178,20 +2040,26 @@ function renderTrip(tripId: string): void {
       }
     });
 
-    const wbItemsCount = getWhiteboardStops(activeDay).length;
-    const isDesktopTwoCol = !mapVisible && window.innerWidth > 900;
-    const boardOpen = isDesktopTwoCol || !whiteboardCollapsed;
-    const boardToggleBtn = document.createElement("button");
-    boardToggleBtn.type = "button";
-    boardToggleBtn.className = boardOpen && !isDesktopTwoCol ? "day-action-btn active" : "day-action-btn";
-    boardToggleBtn.title = "Toggle day whiteboard scratchpad";
-    boardToggleBtn.setAttribute("aria-expanded", String(boardOpen));
-    boardToggleBtn.style.display = isDesktopTwoCol ? "none" : "";
-    boardToggleBtn.append(document.createTextNode(wbItemsCount > 0 ? `Board ${wbItemsCount}` : "Board"));
-    boardToggleBtn.addEventListener("click", () => {
-      whiteboardCollapsed = !whiteboardCollapsed;
-      renderDayTabs();
-      renderWhiteboard();
+    const backupCount =
+      activeDay > 0 ? getDayStops(activeDay).filter((s) => isBackupStop(s)).length : 0;
+    const backupToggleBtn = document.createElement("button");
+    backupToggleBtn.type = "button";
+    backupToggleBtn.className = showBackups
+      ? "day-action-btn backup-toggle-btn active"
+      : "day-action-btn backup-toggle-btn";
+    backupToggleBtn.style.display = backupCount > 0 ? "" : "none";
+    backupToggleBtn.title = showBackups ? "Hide backup stops" : "Show backup stops";
+    backupToggleBtn.setAttribute("aria-pressed", String(showBackups));
+    backupToggleBtn.textContent = `Backups ${backupCount}`;
+    backupToggleBtn.addEventListener("click", () => {
+      showBackups = !showBackups;
+      if (!showBackups && selectedStopId) {
+        const selected = getDayStops(activeDay).find((s) => s.id === selectedStopId);
+        if (selected && isBackupStop(selected)) {
+          closeDetailSheet(false);
+        }
+      }
+      syncDayView({ fitMap: false });
     });
 
     const delDayBtn = document.createElement("button");
@@ -2223,7 +2091,7 @@ function renderTrip(tripId: string): void {
       showToast(`Deleted Day ${dayToDelete}`);
     });
 
-    dayActionsEl.append(sortTimeBtn, noteToggleBtn, boardToggleBtn, delDayBtn);
+    dayActionsEl.append(backupToggleBtn, noteToggleBtn, delDayBtn);
 
     if (activeDay >= 1) {
       dayTitleRow.style.display = "flex";
@@ -2235,7 +2103,7 @@ function renderTrip(tripId: string): void {
       linkInput.placeholder = `Search a place or paste Maps link for Day ${activeDay}…`;
     } else {
       dayTitleInput.style.display = "none";
-      dayTitleRow.style.display = isDesktopTwoCol ? "none" : "flex";
+      dayTitleRow.style.display = "none";
       linkInput.placeholder = "Search a place or paste a link for Ideas…";
     }
   }
@@ -2251,19 +2119,17 @@ function renderTrip(tripId: string): void {
       return;
     }
     dayNoteDrawer.style.display = "flex";
-    const label = document.createElement("label");
-    label.className = "field-label";
-    label.htmlFor = "day-note-textarea";
-    label.textContent = `Day ${activeDay} note`;
 
     const textarea = document.createElement("textarea");
     textarea.id = "day-note-textarea";
-    textarea.rows = 2;
-    textarea.placeholder = "Hotel check-in, reservations, transit tips…";
+    textarea.className = "day-note-input";
+    textarea.setAttribute("aria-label", `Day ${activeDay} note`);
+    textarea.rows = 1;
+    textarea.placeholder = `Add a note for Day ${activeDay} (check-in, transit, reservations)…`;
     textarea.value = currentTrip.dayNotes?.[activeDay] ?? "";
     const fitDayNote = () => {
       textarea.style.height = "auto";
-      textarea.style.height = `${textarea.scrollHeight}px`;
+      textarea.style.height = `${Math.max(24, textarea.scrollHeight)}px`;
     };
     textarea.addEventListener("input", fitDayNote);
     requestAnimationFrame(fitDayNote);
@@ -2274,207 +2140,69 @@ function renderTrip(tripId: string): void {
       }
     });
 
-    dayNoteDrawer.append(label, textarea);
+    dayNoteDrawer.append(textarea);
   }
 
-  // Per-day Whiteboard tray
-  function renderWhiteboard() {
-    if (isDragging) {
-      pendingRender = true;
-      return;
-    }
-    whiteboardHeaderEl.innerHTML = "";
-    whiteboardListEl.innerHTML = "";
-    const items = getWhiteboardStops(activeDay);
-    const dayCount = getDayCount();
-    const isDesktopTwoCol = !mapVisible && window.innerWidth > 900;
-    const isOpen = isDesktopTwoCol || !whiteboardCollapsed;
-
-    const title = document.createElement("span");
-    title.className = "whiteboard-title";
-    const scopeLabel = activeDay === 0 ? "Ideas" : `Day ${activeDay}`;
-    title.textContent = `${scopeLabel} whiteboard`;
-    if (items.length > 0) {
-      const count = document.createElement("span");
-      count.className = "whiteboard-count";
-      count.textContent = String(items.length);
-      title.appendChild(count);
-    }
-
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.className = "whiteboard-toggle";
-    toggleBtn.textContent = "Hide";
-    toggleBtn.style.display = isDesktopTwoCol ? "none" : "";
-    toggleBtn.setAttribute("aria-expanded", String(isOpen));
-    toggleBtn.addEventListener("click", () => {
-      whiteboardCollapsed = true;
-      renderDayTabs();
-      renderWhiteboard();
+  // Concurrency-limited background thumbnail loader (max 3 in flight, patches in-place)
+  function prefetchThumbnails(
+    targets: { stop: Stop; container: HTMLElement; insertBefore?: boolean }[],
+  ) {
+    const gen = thumbGeneration;
+    const queue = targets.filter(({ stop }) => {
+      if (stop.previewImage || stop.linkUrl) return false;
+      if (stop.lat === null || stop.lng === null) return false;
+      const key = `${stop.name.toLowerCase()}|${stop.lat}|${stop.lng}`;
+      return !photoCache.has(key) && !photoInflight.has(key);
     });
-    whiteboardHeaderEl.append(title, toggleBtn);
+    if (queue.length === 0) return;
 
-    whiteboardPanel.style.display = isOpen ? "block" : "none";
-    whiteboardListEl.style.display = isOpen ? "flex" : "none";
-    if (!isOpen) return;
+    let idx = 0;
+    const worker = async () => {
+      while (idx < queue.length && gen === thumbGeneration) {
+        const entry = queue[idx++];
+        if (!entry) break;
+        const { stop, container, insertBefore } = entry;
+        if (stop.lat === null || stop.lng === null) continue;
+        const key = `${stop.name.toLowerCase()}|${stop.lat}|${stop.lng}`;
+        if (photoCache.has(key) || photoInflight.has(key)) continue;
+        photoInflight.add(key);
 
-    if (items.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "whiteboard-empty";
-      empty.textContent = "Paste any article/link above or drag stops here as a scratchpad.";
-      whiteboardListEl.appendChild(empty);
-      return;
-    }
-
-    for (const item of items) {
-      const card = document.createElement("div");
-      card.className = item.tag ? `wb-card tag-${item.tag}` : "wb-card";
-      card.dataset.stopId = item.id;
-
-      const rawHref =
-        item.linkUrl ??
-        item.sourceUrl ??
-        (item.lat !== null && item.lng !== null
-          ? `https://www.google.com/maps/search/?api=1&query=${item.lat},${item.lng}`
-          : "");
-      const targetHref = rawHref && isSafeHttpUrl(rawHref) ? rawHref : "";
-      const link = document.createElement(targetHref ? "a" : "div");
-      link.className = "wb-link";
-      if (targetHref && link instanceof HTMLAnchorElement) {
-        link.href = targetHref;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-      }
-
-      if (item.previewImage && isSafeHttpUrl(item.previewImage)) {
-        const img = document.createElement("img");
-        img.src = item.previewImage;
-        img.alt = item.name;
-        img.loading = "lazy";
-        img.className = "wb-thumb";
-        link.appendChild(img);
-      }
-
-      const meta = document.createElement("div");
-      meta.className = "wb-meta";
-      const nameEl = document.createElement("div");
-      nameEl.className = "wb-name";
-      nameEl.textContent = item.name;
-      meta.appendChild(nameEl);
-
-      const descText = item.description || item.note;
-      if (descText) {
-        const descEl = document.createElement("div");
-        descEl.className = "wb-desc";
-        descEl.textContent = descText;
-        meta.appendChild(descEl);
-      }
-      link.appendChild(meta);
-
-      const footer = document.createElement("div");
-      footer.className = "wb-footer";
-
-      const wbHandle = document.createElement("span");
-      wbHandle.className = "drag-handle";
-      wbHandle.title = "Drag to timeline";
-      wbHandle.appendChild(createIcon("grip", 13));
-
-      const hostEl = document.createElement("span");
-      hostEl.className = "wb-host";
-      if (targetHref) {
         try {
-          hostEl.textContent = new URL(targetHref).hostname.replace(/^www\./, "");
-        } catch {
-          hostEl.textContent = "link";
-        }
-      } else {
-        hostEl.textContent = "note";
-      }
-
-      const daySelect = document.createElement("select");
-      daySelect.className = "wb-day-select";
-      daySelect.title = "Move to day";
-      daySelect.setAttribute("aria-label", `Move ${item.name} to day`);
-      const ideasOpt = document.createElement("option");
-      ideasOpt.value = "0";
-      ideasOpt.textContent = "Ideas";
-      const itemDay = (item.day ?? 1) === -1 ? 0 : (item.day ?? 1);
-      if (itemDay === 0) ideasOpt.selected = true;
-      daySelect.appendChild(ideasOpt);
-      for (let d = 1; d <= dayCount; d++) {
-        const opt = document.createElement("option");
-        opt.value = String(d);
-        opt.textContent = `Day ${d}`;
-        if (d === itemDay) opt.selected = true;
-        daySelect.appendChild(opt);
-      }
-      daySelect.addEventListener("change", () => {
-        const nextDay = Number(daySelect.value);
-        if (Number.isInteger(nextDay) && nextDay !== itemDay) {
-          dispatchOp({ type: "updateStop", stopId: item.id, patch: { day: nextDay } });
-        }
-      });
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "wb-del";
-      delBtn.title = "Remove from whiteboard";
-      delBtn.setAttribute("aria-label", `Remove ${item.name}`);
-      delBtn.appendChild(createIcon("trash", 12));
-      delBtn.addEventListener("click", () => {
-        dispatchOp({ type: "removeStop", stopId: item.id });
-      });
-
-      const wbControls = document.createElement("div");
-      wbControls.className = "wb-controls";
-      wbControls.append(daySelect, delBtn);
-
-      const wbMetaLeft = document.createElement("div");
-      wbMetaLeft.className = "wb-footer-left";
-      wbMetaLeft.appendChild(wbHandle);
-      if (item.tag) wbMetaLeft.appendChild(createTagBadge(item.tag));
-      wbMetaLeft.appendChild(hostEl);
-
-      footer.append(wbMetaLeft, wbControls);
-      card.append(link, footer);
-      whiteboardListEl.appendChild(card);
-
-      if (!item.previewImage && item.linkUrl) {
-        const cached = linkPreviewCache.get(item.linkUrl);
-        const applyWbPreview = (p: LinkPreviewData) => {
-          if (p.title && item.name === hostEl.textContent) nameEl.textContent = p.title;
-          if (p.description && !item.description && !meta.querySelector(".wb-desc")) {
-            const d = document.createElement("div");
-            d.className = "wb-desc";
-            d.textContent = p.description;
-            nameEl.after(d);
-          }
-          if (p.image && !link.querySelector(".wb-thumb")) {
+          const params = new URLSearchParams({
+            name: stop.name,
+            lat: String(stop.lat),
+            lng: String(stop.lng),
+          });
+          const res = await fetch(`/api/photos?${params.toString()}`);
+          const data = res.ok ? ((await res.json()) as { photos?: PlacePhoto[] }) : { photos: [] };
+          const list = Array.isArray(data.photos) ? data.photos : [];
+          photoCache.set(key, list);
+          const url = list[0]?.url;
+          if (
+            url &&
+            gen === thumbGeneration &&
+            container.isConnected &&
+            !container.querySelector(".timeline-thumb")
+          ) {
             const img = document.createElement("img");
-            img.src = p.image;
-            img.alt = p.title || item.name;
+            img.src = url;
+            img.alt = "";
             img.loading = "lazy";
-            img.className = "wb-thumb";
-            link.prepend(img);
+            img.className = "timeline-thumb thumb-fade-in";
+            if (insertBefore) container.prepend(img);
+            else container.appendChild(img);
           }
-        };
-        if (cached) {
-          applyWbPreview(cached);
-        } else if (!linkPreviewInflight.has(item.linkUrl)) {
-          const url = item.linkUrl;
-          linkPreviewInflight.add(url);
-          fetch(`/api/link-preview?url=${encodeURIComponent(url)}`)
-            .then((r) => (r.ok ? r.json() : null))
-            .then((data: LinkPreviewData | null) => {
-              if (data?.title) {
-                linkPreviewCache.set(url, data);
-                applyWbPreview(data);
-              }
-            })
-            .catch(() => undefined)
-            .finally(() => linkPreviewInflight.delete(url));
+        } catch {
+          // Silently skip failed thumbnail fetches
+        } finally {
+          photoInflight.delete(key);
         }
       }
+    };
+
+    const concurrency = Math.min(3, queue.length);
+    for (let i = 0; i < concurrency; i++) {
+      void worker();
     }
   }
 
@@ -2527,14 +2255,18 @@ function renderTrip(tripId: string): void {
       return;
     }
 
+    const backup = isBackupStop(stop);
     const isRouted = stop.lat !== null && stop.lng !== null;
-    const pinNumber = isRouted ? getStopNumber(stop.id, dayStops) : null;
+    const pinNumber = isRouted && !backup ? getStopNumber(stop.id, dayStops) : null;
     const combinedNote = [stop.description.trim(), stop.note.trim()].filter(Boolean).join("\n");
 
     // In-place patch when the same stop is already rendered: prevents blur/change from destroying clicked buttons or dropping focus
     if (!opts?.force && renderedDetailStopId === stop.id && detailRefs && detailRefs.stopId === stop.id) {
       if (detailRefs.idxPill) {
-        if (pinNumber !== null && activeDay > 0) {
+        if (backup && activeDay > 0) {
+          detailRefs.idxPill.textContent = "Backup";
+          detailRefs.idxPill.style.display = "";
+        } else if (pinNumber !== null && activeDay > 0) {
           detailRefs.idxPill.textContent = `Stop ${pinNumber}`;
           detailRefs.idxPill.style.display = "";
         } else {
@@ -2553,6 +2285,10 @@ function renderTrip(tripId: string): void {
       if (document.activeElement !== detailRefs.noteInput) {
         detailRefs.noteInput.value = combinedNote;
       }
+      detailRefs.plannedBtn.classList.toggle("active", !backup);
+      detailRefs.plannedBtn.setAttribute("aria-pressed", String(!backup));
+      detailRefs.backupBtn.classList.toggle("active", backup);
+      detailRefs.backupBtn.setAttribute("aria-pressed", String(backup));
       for (const [t, btn] of detailRefs.tagButtons) {
         const isSelected = stop.tag === t;
         btn.classList.toggle("active", isSelected);
@@ -2584,7 +2320,9 @@ function renderTrip(tripId: string): void {
     heroLeft.className = "detail-hero-left";
     const idxPill = document.createElement("span");
     idxPill.className = "detail-idx-pill";
-    if (pinNumber !== null && activeDay > 0) {
+    if (backup && activeDay > 0) {
+      idxPill.textContent = "Backup";
+    } else if (pinNumber !== null && activeDay > 0) {
       idxPill.textContent = `Stop ${pinNumber}`;
     } else {
       idxPill.style.display = "none";
@@ -2698,13 +2436,48 @@ function renderTrip(tripId: string): void {
 
     metaStrip.append(dayWrap, timeInput);
 
-    // Compact single-row Category Pills (no orphan wrap)
+    // Segmented Planned | Backup status toggle (preserves Food/Sight category)
+    const statusToggle = document.createElement("div");
+    statusToggle.className = "detail-status-toggle";
+    statusToggle.setAttribute("role", "group");
+    statusToggle.setAttribute("aria-label", "Stop status");
+
+    const plannedBtn = document.createElement("button");
+    plannedBtn.type = "button";
+    plannedBtn.className = !backup ? "detail-status-btn active" : "detail-status-btn";
+    plannedBtn.setAttribute("aria-pressed", String(!backup));
+    plannedBtn.textContent = "Planned";
+    plannedBtn.addEventListener("click", () => {
+      const latestStop = getDayStops().find((s) => s.id === stop.id);
+      if (!latestStop || !isBackupStop(latestStop)) return;
+      const patch =
+        latestStop.tag === "backup" ? { backup: false, tag: "" } : { backup: false };
+      dispatchOp({ type: "updateStop", stopId: stop.id, patch });
+    });
+
+    const backupBtn = document.createElement("button");
+    backupBtn.type = "button";
+    backupBtn.className = backup
+      ? "detail-status-btn backup-opt active"
+      : "detail-status-btn backup-opt";
+    backupBtn.setAttribute("aria-pressed", String(backup));
+    backupBtn.textContent = "Backup";
+    backupBtn.addEventListener("click", () => {
+      const latestStop = getDayStops().find((s) => s.id === stop.id);
+      if (!latestStop || isBackupStop(latestStop)) return;
+      showBackups = true;
+      dispatchOp({ type: "updateStop", stopId: stop.id, patch: { backup: true } });
+    });
+
+    statusToggle.append(plannedBtn, backupBtn);
+
+    // Compact single-row Category Pills (5 categories: Food, Sight, Shop, Transit, Hotel)
     const tagGrid = document.createElement("div");
     tagGrid.className = "detail-tag-grid";
     tagGrid.setAttribute("role", "group");
     tagGrid.setAttribute("aria-label", "Category");
     const tagButtons = new Map<string, HTMLButtonElement>();
-    for (const t of STOP_TAGS) {
+    for (const t of CATEGORY_TAGS) {
       const pill = document.createElement("button");
       pill.type = "button";
       pill.className = stop.tag === t ? "tag-choice active" : "tag-choice";
@@ -2876,7 +2649,7 @@ function renderTrip(tripId: string): void {
     addrForm.append(addrLabel, addrRow);
     addrSection.append(addrToggle, addrForm);
 
-    body.append(nameInput, metaStrip, tagGrid, noteSection, addrSection);
+    body.append(nameInput, metaStrip, statusToggle, tagGrid, noteSection, addrSection);
 
     // Quiet minimalist footer
     const footer = document.createElement("div");
@@ -2959,6 +2732,8 @@ function renderTrip(tripId: string): void {
       nameInput,
       daySelect,
       timeInput,
+      plannedBtn,
+      backupBtn,
       tagButtons,
       noteInput,
       upBtn,
@@ -2971,6 +2746,109 @@ function renderTrip(tripId: string): void {
     }
   }
 
+  function renderLinksSection(links: Stop[]): HTMLElement {
+    const linksSection = document.createElement("section");
+    linksSection.className = "ideas-links-section";
+    const linksHead = document.createElement("div");
+    linksHead.className = "ideas-col-header";
+    const linksLabel = document.createElement("span");
+    linksLabel.textContent = "Links";
+    const linksCount = document.createElement("span");
+    linksCount.className = "ideas-col-count";
+    linksCount.textContent = String(links.length);
+    linksHead.append(linksLabel, linksCount);
+
+    const linksGrid = document.createElement("div");
+    linksGrid.className = "ideas-links-grid";
+    const dayCount = getDayCount();
+
+    for (const item of links) {
+      const card = document.createElement("div");
+      card.className = "idea-link-card";
+      const rawHref = item.linkUrl ?? item.sourceUrl ?? "";
+      const targetHref = rawHref && isSafeHttpUrl(rawHref) ? rawHref : "";
+      const anchor = document.createElement(targetHref ? "a" : "div");
+      anchor.className = "idea-link-anchor";
+      if (targetHref && anchor instanceof HTMLAnchorElement) {
+        anchor.href = targetHref;
+        anchor.target = "_blank";
+        anchor.rel = "noopener noreferrer";
+      }
+
+      if (item.previewImage && isSafeHttpUrl(item.previewImage)) {
+        const img = document.createElement("img");
+        img.src = item.previewImage;
+        img.alt = "";
+        img.loading = "lazy";
+        img.className = "idea-link-thumb";
+        anchor.appendChild(img);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "idea-link-meta";
+      const nameEl = document.createElement("div");
+      nameEl.className = "idea-link-title";
+      nameEl.textContent = item.name;
+      meta.appendChild(nameEl);
+
+      if (targetHref) {
+        const hostEl = document.createElement("div");
+        hostEl.className = "idea-link-host";
+        try {
+          hostEl.textContent = new URL(targetHref).hostname.replace(/^www\./, "");
+        } catch {
+          hostEl.textContent = "link";
+        }
+        meta.appendChild(hostEl);
+      }
+      anchor.appendChild(meta);
+
+      const itemDay = (item.day ?? 0) <= 0 ? 0 : (item.day ?? 0);
+      const daySelect = document.createElement("select");
+      daySelect.className = "idea-link-day";
+      daySelect.title = "Move link to day";
+      daySelect.setAttribute("aria-label", `Move ${item.name} to day`);
+      const ideasOpt = document.createElement("option");
+      ideasOpt.value = "0";
+      ideasOpt.textContent = "Ideas";
+      if (itemDay === 0) ideasOpt.selected = true;
+      daySelect.appendChild(ideasOpt);
+      for (let d = 1; d <= dayCount; d++) {
+        const opt = document.createElement("option");
+        opt.value = String(d);
+        opt.textContent = `Day ${d}`;
+        if (d === itemDay) opt.selected = true;
+        daySelect.appendChild(opt);
+      }
+      daySelect.addEventListener("click", (e) => e.stopPropagation());
+      daySelect.addEventListener("change", (e) => {
+        e.stopPropagation();
+        const nextDay = Number(daySelect.value);
+        if (Number.isInteger(nextDay) && nextDay !== itemDay) {
+          dispatchOp({ type: "updateStop", stopId: item.id, patch: { day: nextDay } });
+          showToast(nextDay === 0 ? "Moved link to Ideas" : `Moved link to Day ${nextDay}`);
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "idea-link-remove";
+      delBtn.title = "Remove link";
+      delBtn.setAttribute("aria-label", `Remove ${item.name}`);
+      delBtn.appendChild(createIcon("close", 13));
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        dispatchOp({ type: "removeStop", stopId: item.id });
+      });
+
+      card.append(anchor, daySelect, delBtn);
+      linksGrid.appendChild(card);
+    }
+
+    linksSection.append(linksHead, linksGrid);
+    return linksSection;
+  }
+
   // 2-Sided Chronological Timeline
   function renderStopList() {
     if (isDragging) {
@@ -2978,14 +2856,18 @@ function renderTrip(tripId: string): void {
       return;
     }
 
+    thumbGeneration++;
     const prevScrollTop = timelineScroll.scrollTop;
     stopListEl.innerHTML = "";
-    const dayStops = getDayStops();
+    const allDayStops = getDayStops();
+    const dayStops = getVisibleDayStops();
     const isIdeas = activeDay === 0;
+    const thumbTargets: { stop: Stop; container: HTMLElement; insertBefore?: boolean }[] = [];
     timelineAxis.style.display = isIdeas ? "none" : "";
 
     if (isIdeas) {
-      if (dayStops.length === 0) {
+      const savedLinks = getWhiteboardStops();
+      if (dayStops.length === 0 && savedLinks.length === 0) {
         const ghostGrid = document.createElement("div");
         ghostGrid.className = "ideas-grid";
 
@@ -3098,6 +2980,8 @@ function renderTrip(tripId: string): void {
             thumb.loading = "lazy";
             thumb.className = "timeline-thumb";
             item.appendChild(thumb);
+          } else if (isRouted) {
+            thumbTargets.push({ stop, container: item });
           }
 
           item.addEventListener("pointerenter", () => {
@@ -3121,11 +3005,19 @@ function renderTrip(tripId: string): void {
 
       grid.append(buildIdeasCol("Places", places), buildIdeasCol("Food & Dining", foods));
       stopListEl.appendChild(grid);
+
+      if (savedLinks.length > 0) {
+        stopListEl.appendChild(renderLinksSection(savedLinks));
+      }
+
       timelineScroll.scrollTop = prevScrollTop;
+      prefetchThumbnails(thumbTargets);
       return;
     }
 
-    if (dayStops.length === 0) {
+    const dayLinks = getWhiteboardStops(activeDay);
+
+    if (allDayStops.length === 0) {
       const ghostRow = document.createElement("div");
       ghostRow.className = "timeline-row ghost-row";
 
@@ -3177,20 +3069,25 @@ function renderTrip(tripId: string): void {
       emptyAction.append(hint, ctaBtn);
 
       stopListEl.append(ghostRow, emptyAction);
+      if (dayLinks.length > 0) {
+        stopListEl.appendChild(renderLinksSection(dayLinks));
+      }
       return;
     }
 
     let pinNumber = 0;
 
     dayStops.forEach((stop) => {
+      const backup = isBackupStop(stop);
       const isRouted = stop.lat !== null && stop.lng !== null;
-      if (isRouted) pinNumber++;
+      if (isRouted && !backup) pinNumber++;
 
       const isFood = stop.tag === "food";
       const row = document.createElement("div");
       row.className = [
         "timeline-row",
         isFood ? "side-right" : "side-left",
+        backup ? "is-backup" : "",
         stop.id === selectedStopId ? "selected" : "",
         stop.id === highlightedStopId ? "remote-highlight" : "",
       ]
@@ -3254,7 +3151,10 @@ function renderTrip(tripId: string): void {
         thumb.alt = "";
         thumb.loading = "lazy";
         thumb.className = "timeline-thumb";
-        cardTop.appendChild(thumb);
+        if (isFood) cardTop.prepend(thumb);
+        else cardTop.appendChild(thumb);
+      } else if (isRouted) {
+        thumbTargets.push({ stop, container: cardTop, insertBefore: isFood });
       }
 
       card.appendChild(cardTop);
@@ -3297,12 +3197,17 @@ function renderTrip(tripId: string): void {
       dot.className = [
         "timeline-dot",
         !isRouted ? "unpinned" : "",
+        backup ? "backup" : "",
         isFood ? "food" : "",
         stop.approximate ? "approximate" : "",
       ]
         .filter(Boolean)
         .join(" ");
-      dot.title = isRouted ? `Stop ${pinNumber}: ${stop.name}` : stop.name;
+      dot.title = backup
+        ? `${stop.name} (Backup)`
+        : isRouted
+          ? `Stop ${pinNumber}: ${stop.name}`
+          : stop.name;
       dot.setAttribute("aria-label", `Open details for ${stop.name}`);
       dot.addEventListener("click", () => openDetailSheet(stop.id, { focusSheet: false }));
       spine.appendChild(dot);
@@ -3324,19 +3229,23 @@ function renderTrip(tripId: string): void {
       stopListEl.appendChild(row);
     });
 
+    if (dayLinks.length > 0) {
+      stopListEl.appendChild(renderLinksSection(dayLinks));
+    }
+
     timelineScroll.scrollTop = prevScrollTop;
+    prefetchThumbnails(thumbTargets);
   }
 
   function syncDayView(opts?: { fitMap?: boolean; preserveFocus?: boolean }) {
     renderDayTabs();
     renderDayNoteDrawer(opts?.preserveFocus ?? false);
-    renderWhiteboard();
     renderStopList();
     if (selectedStopId) {
       renderDetailSheet();
     }
     if (mapVisible && mapApi) {
-      const stops = getDayStops();
+      const stops = getVisibleDayStops();
       mapApi.renderStops(stops, {
         ...(opts?.fitMap ? { fit: true } : {}),
         paddingLeftPx: getSidebarPaddingLeft(),

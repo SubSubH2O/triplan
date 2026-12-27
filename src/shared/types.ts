@@ -1,5 +1,12 @@
-export const STOP_TAGS = ["food", "sight", "shop", "transit", "hotel", "backup"] as const;
+export const CATEGORY_TAGS = ["food", "sight", "shop", "transit", "hotel"] as const;
+export const STOP_TAGS = [...CATEGORY_TAGS, "backup"] as const;
+export type CategoryTag = (typeof CATEGORY_TAGS)[number];
 export type StopTag = (typeof STOP_TAGS)[number];
+
+/** True when a stop is marked as a backup/candidate (supports legacy tag: "backup"). */
+export function isBackupStop(stop: Pick<Stop, "backup" | "tag">): boolean {
+  return Boolean(stop.backup) || stop.tag === "backup";
+}
 
 export interface Stop {
   id: string;
@@ -16,6 +23,7 @@ export interface Stop {
   day?: number;
   time?: string;
   tag?: string;
+  backup?: boolean;
   whiteboard?: boolean;
   deleted?: boolean;
 }
@@ -42,6 +50,7 @@ export interface StopPatch {
   day?: number;
   time?: string;
   tag?: string;
+  backup?: boolean;
   whiteboard?: boolean;
 }
 

@@ -210,4 +210,50 @@ describe("plan-transfer", () => {
     expect(op.stops[0]?.lat).toBeNull();
     expect(op.stops[0]?.lng).toBeNull();
   });
+
+  it("exports backup: true while preserving category, normalizes legacy tag: backup, and diffs status flips", () => {
+    const trip = makeTrip({
+      stops: [
+        makeStop("f1", { name: "Ramen Alt", tag: "food", backup: true, day: 1 }),
+        makeStop("l1", { name: "Legacy Spot", tag: "backup", day: 1 }),
+        makeStop("p1", { name: "Main Shrine", tag: "sight", day: 1 }),
+      ],
+    });
+
+    const exported = buildExportPlan(trip);
+    const day1Export = exported.days?.[0]?.stops ?? [];
+    expect(day1Export[0]).toMatchObject({ id: "f1", tag: "food", backup: true });
+    expect(day1Export[1]).toMatchObject({ id: "l1", backup: true });
+    expect(day1Export[1]?.tag).toBeUndefined();
+
+    const parsed = parseImportedPlan(
+      JSON.stringify({
+        days: [
+          {
+            day: 1,
+            stops: [
+              { id: "f1", name: "Ramen Alt", tag: "food" }, // promoted to planned
+              { id: "l1", name: "Legacy Spot", tag: "backup" }, // legacy tag stays backup
+              { id: "p1", name: "Main Shrine", tag: "sight", backup: true }, // marked as backup
+            ],
+          },
+        ],
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    expect(parsed.plan.days?.[0]?.stops[1]?.backup).toBe(true);
+    expect(parsed.plan.days?.[0]?.stops[1]?.tag).toBeUndefined();
+
+    const diff = computePlanDiff(trip, parsed.plan);
+    expect(diff.items.find((i) => i.key === "update:f1")?.detail).toContain("Promoted to planned");
+    expect(diff.items.find((i) => i.key === "update:p1")?.detail).toContain("Marked as backup");
+    expect(diff.items.find((i) => i.key === "update:l1")).toBeUndefined();
+
+    const selected = new Set(diff.items.map((i) => i.key));
+    const { op } = buildMergedReplaceOp(trip, parsed.plan, diff, selected, new Map());
+    expect(op.stops.find((s) => s.id === "f1")).toMatchObject({ tag: "food", backup: false });
+    expect(op.stops.find((s) => s.id === "p1")).toMatchObject({ tag: "sight", backup: true });
+  });
 });

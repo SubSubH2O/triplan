@@ -1,6 +1,6 @@
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import type { Stop } from "../shared/types.js";
+import { isBackupStop, type Stop } from "../shared/types.js";
 import { createMapsLinkElement } from "./maps-link-el.js";
 
 export interface MapCallbacks {
@@ -26,29 +26,37 @@ interface MarkerEntry {
   signature: string;
 }
 
-function buildMarkerElement(num: number, stop: Stop, isActive: boolean, isHovered: boolean): HTMLDivElement {
+function buildMarkerElement(
+  num: number | null,
+  stop: Stop,
+  isActive: boolean,
+  isHovered: boolean,
+): HTMLDivElement {
   const el = document.createElement("div");
+  const backup = isBackupStop(stop) || num === null;
   const classes = ["pin-marker"];
   if (stop.approximate) classes.push("approximate");
-  if (stop.tag === "food") classes.push("food");
+  if (backup) classes.push("backup");
+  else if (stop.tag === "food") classes.push("food");
   if (isActive) classes.push("active");
   if (isHovered) classes.push("hovered");
   el.className = classes.join(" ");
-  el.textContent = String(num);
+  el.textContent = backup ? "•" : String(num);
   return el;
 }
 
-function buildTooltipElement(num: number, name: string): HTMLSpanElement {
+function buildTooltipElement(num: number | null, name: string, isBackup: boolean): HTMLSpanElement {
   const span = document.createElement("span");
-  span.textContent = `${num}. ${name}`;
+  span.textContent = isBackup || num === null ? `${name} (Backup)` : `${num}. ${name}`;
   return span;
 }
 
-function buildPopupElement(num: number, stop: Stop): HTMLDivElement {
+function buildPopupElement(num: number | null, stop: Stop): HTMLDivElement {
   const popupEl = document.createElement("div");
   popupEl.className = "pin-popup";
+  const backup = isBackupStop(stop) || num === null;
   const title = document.createElement("strong");
-  title.textContent = `${num}. ${stop.name}`;
+  title.textContent = backup ? `${stop.name} (Backup)` : `${num}. ${stop.name}`;
   popupEl.appendChild(title);
   if (stop.description.trim()) {
     const desc = document.createElement("div");
@@ -92,11 +100,12 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
   let edgeRafId: number | null = null;
   let currentStops: {
     id: string;
-    num: number;
+    num: number | null;
     name: string;
     lat: number;
     lng: number;
     approximate: boolean;
+    backup: boolean;
     tag?: string;
   }[] = [];
 
@@ -113,7 +122,8 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
     if (!entry) return;
     const isActive = stopId === activeStopId;
     const isHovered = stopId === hoveredStopId;
-    entry.marker.setZIndexOffset(isActive ? 700 : isHovered ? 600 : 0);
+    const isBackup = currentStops.find((s) => s.id === stopId)?.backup ?? false;
+    entry.marker.setZIndexOffset(isActive ? 700 : isHovered ? 600 : isBackup ? 0 : 100);
     const el = entry.marker.getElement()?.querySelector(".pin-marker");
     if (el) {
       el.classList.toggle("active", isActive);
@@ -166,11 +176,20 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
 
       const classes = ["edge-pin"];
       if (stop.approximate) classes.push("approximate");
-      if (stop.tag === "food") classes.push("food");
+      if (stop.backup) classes.push("backup");
+      else if (stop.tag === "food") classes.push("food");
       btn.className = classes.join(" ");
-      btn.textContent = String(stop.num);
-      btn.title = `Off-screen: ${stop.num}. ${stop.name}`;
-      btn.setAttribute("aria-label", `Jump to stop ${stop.num}: ${stop.name}`);
+      btn.textContent = stop.num === null ? "•" : String(stop.num);
+      btn.title =
+        stop.backup || stop.num === null
+          ? `Off-screen backup: ${stop.name}`
+          : `Off-screen: ${stop.num}. ${stop.name}`;
+      btn.setAttribute(
+        "aria-label",
+        stop.backup || stop.num === null
+          ? `Jump to backup stop: ${stop.name}`
+          : `Jump to stop ${stop.num}: ${stop.name}`,
+      );
       btn.style.transform = `translate3d(${ex}px, ${ey}px, 0) translate(-50%, -50%)`;
     }
 
@@ -219,19 +238,21 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
 
       for (const stop of stops) {
         if (stop.lat === null || stop.lng === null) continue;
-        num++;
+        const backup = isBackupStop(stop);
+        const stopNum = backup ? null : ++num;
         nextIds.add(stop.id);
         currentStops.push({
           id: stop.id,
-          num,
+          num: stopNum,
           name: stop.name,
           lat: stop.lat,
           lng: stop.lng,
           approximate: stop.approximate,
+          backup,
           ...(stop.tag ? { tag: stop.tag } : {}),
         });
 
-        const signature = `${num}|${stop.lat}|${stop.lng}|${stop.name}|${stop.description}|${stop.note}|${stop.approximate}|${stop.tag ?? ""}|${stop.sourceUrl ?? ""}|${stop.linkUrl ?? ""}`;
+        const signature = `${stopNum ?? "b"}|${backup ? 1 : 0}|${stop.lat}|${stop.lng}|${stop.name}|${stop.description}|${stop.note}|${stop.approximate}|${stop.tag ?? ""}|${stop.sourceUrl ?? ""}|${stop.linkUrl ?? ""}`;
         const existing = markers.get(stop.id);
         if (existing && existing.signature === signature) {
           applyMarkerVisualState(stop.id);
@@ -241,28 +262,32 @@ export function createTripMap(container: HTMLElement, callbacks: MapCallbacks): 
         const pos: [number, number] = [stop.lat, stop.lng];
         const isActive = stop.id === activeStopId;
         const isHovered = stop.id === hoveredStopId;
+        const size = backup ? 24 : 28;
         const icon = L.divIcon({
-          html: buildMarkerElement(num, stop, isActive, isHovered),
+          html: buildMarkerElement(stopNum, stop, isActive, isHovered),
           className: "",
-          iconSize: [28, 28],
-          iconAnchor: [14, 14],
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
         });
 
         if (existing) {
           existing.marker.setLatLng(pos);
           existing.marker.setIcon(icon);
-          existing.marker.setTooltipContent(buildTooltipElement(num, stop.name));
-          existing.marker.setPopupContent(buildPopupElement(num, stop));
+          existing.marker.setTooltipContent(buildTooltipElement(stopNum, stop.name, backup));
+          existing.marker.setPopupContent(buildPopupElement(stopNum, stop));
           existing.signature = signature;
           applyMarkerVisualState(stop.id);
         } else {
           const marker = L.marker(pos, {
             icon,
             draggable: true,
-            zIndexOffset: isActive ? 700 : isHovered ? 600 : 0,
+            zIndexOffset: isActive ? 700 : isHovered ? 600 : backup ? 0 : 100,
           }).addTo(map);
-          marker.bindTooltip(buildTooltipElement(num, stop.name), { direction: "top", offset: [0, -14] });
-          marker.bindPopup(buildPopupElement(num, stop));
+          marker.bindTooltip(buildTooltipElement(stopNum, stop.name, backup), {
+            direction: "top",
+            offset: [0, backup ? -12 : -14],
+          });
+          marker.bindPopup(buildPopupElement(stopNum, stop));
 
           const stopId = stop.id;
           marker.on("click", (e) => {

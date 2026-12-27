@@ -170,9 +170,14 @@ describe("applyOpLocally", () => {
       "c",
     ]);
 
-    // updateStop whiteboard flag
+    // updateStop whiteboard & backup flags
     const wb = applyOpLocally(trip, { type: "updateStop", stopId: "a", patch: { whiteboard: true } });
     expect(wb.stops[0]?.whiteboard).toBe(true);
+
+    const bk = applyOpLocally(trip, { type: "updateStop", stopId: "a", patch: { backup: true } });
+    expect(bk.stops[0]?.backup).toBe(true);
+    const promoted = applyOpLocally(bk, { type: "updateStop", stopId: "a", patch: { backup: false } });
+    expect(promoted.stops[0]?.backup).toBe(false);
 
     // clearing dayNote/dayTitle removes empty keys (matching SQLite)
     const clearedNote = applyOpLocally(trip, { type: "setDayNote", day: 1, note: "" });

@@ -209,6 +209,25 @@ describe("operation engine", () => {
     expect(undoAtomic.trip.dayCount).toBe(2);
     expect(undoAtomic.trip.dayTitles).toEqual({ 1: "Day One" });
     expect(undoAtomic.trip.dayNotes).toEqual({ 1: "Bring umbrella" });
+
+    // Backup flag persists independently of category tag and supports undo
+    const addedBackup = applyOperation(db, "t1", {
+      type: "addStop",
+      stop: { ...makeStop("bk1", "Ramen Alt"), day: 1, tag: "food", backup: true },
+    });
+    expect(addedBackup.trip.stops.find((s) => s.id === "bk1")?.backup).toBe(true);
+    expect(addedBackup.trip.stops.find((s) => s.id === "bk1")?.tag).toBe("food");
+
+    const promoted = applyOperation(db, "t1", {
+      type: "updateStop",
+      stopId: "bk1",
+      patch: { backup: false },
+    });
+    expect(promoted.trip.stops.find((s) => s.id === "bk1")?.backup).toBe(false);
+    expect(promoted.trip.stops.find((s) => s.id === "bk1")?.tag).toBe("food");
+
+    const undoPromote = applyOperation(db, "t1", { type: "undo", targetSeq: promoted.seq });
+    expect(undoPromote.trip.stops.find((s) => s.id === "bk1")?.backup).toBe(true);
     db.close();
   });
 });
