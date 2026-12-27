@@ -66,7 +66,40 @@ describe("plan-transfer", () => {
     const prompt = buildExportPrompt(trip);
     expect(prompt).toContain("```json");
     expect(prompt).toContain('"Senso-ji"');
+    expect(prompt).toContain('"backup": true');
+    expect(prompt).toContain("unassigned spots not yet on a day");
     expect(prompt).not.toContain("Saved Reel");
+  });
+
+  it("includes saved links with linkUrl as read-only context", () => {
+    const trip = makeTrip({
+      stops: [
+        ...makeTrip().stops,
+        makeStop("lnk1", {
+          name: "Kyoto Ramen Reel",
+          day: 2,
+          whiteboard: true,
+          lat: null,
+          lng: null,
+          linkUrl: "https://instagram.com/reel/abc",
+        }),
+        makeStop("lnk2", {
+          name: "General Vlog",
+          day: -1,
+          whiteboard: true,
+          lat: null,
+          lng: null,
+          linkUrl: "https://youtube.com/watch?v=xyz",
+        }),
+      ],
+    });
+    const exported = buildExportPlan(trip);
+    expect(exported.links).toEqual([
+      { title: "Kyoto Ramen Reel", url: "https://instagram.com/reel/abc", day: 2 },
+      { title: "General Vlog", url: "https://youtube.com/watch?v=xyz", day: 0 },
+    ]);
+    const prompt = buildExportPrompt(trip);
+    expect(prompt).toContain('"coords" and "links" are read-only context');
   });
 
   it("adapts export prompt for a blank trip", () => {
@@ -74,6 +107,8 @@ describe("plan-transfer", () => {
     const prompt = buildExportPrompt(blank);
     expect(prompt).toContain("planning a trip");
     expect(prompt).toContain('"format": "triplan-v1"');
+    expect(prompt).toContain('"backup": true');
+    expect(prompt).toContain('"Unassigned Idea"');
   });
 
   it("parses JSON wrapped in prose and chooses the final fenced block", () => {

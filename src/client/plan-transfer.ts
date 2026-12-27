@@ -35,6 +35,12 @@ export interface PlanDayPayload {
   stops: PlanStopPayload[];
 }
 
+export interface PlanLinkPayload {
+  title: string;
+  url: string;
+  day: number;
+}
+
 export interface PlanPayload {
   format: "triplan-v1";
   baseSeq?: number;
@@ -42,6 +48,7 @@ export interface PlanPayload {
   startDate?: string;
   days?: PlanDayPayload[];
   ideas?: PlanStopPayload[];
+  links?: PlanLinkPayload[];
 }
 
 export type PlanChangeKind = "add" | "update" | "move" | "reorder" | "remove";
@@ -173,6 +180,13 @@ export function buildExportPlan(trip: Trip): PlanPayload {
     days.push(dayObj);
   }
 
+  const links: PlanLinkPayload[] = [];
+  for (const s of trip.stops) {
+    if (!isWhiteboardStop(s) || !s.linkUrl) continue;
+    const d = (s.day ?? 0) <= 0 ? 0 : (s.day ?? 0);
+    links.push({ title: s.name, url: s.linkUrl, day: d });
+  }
+
   const plan: PlanPayload = {
     format: "triplan-v1",
     baseSeq: trip.seq,
@@ -180,6 +194,7 @@ export function buildExportPlan(trip: Trip): PlanPayload {
     ...(trip.startDate?.trim() ? { startDate: trip.startDate.trim() } : {}),
     days,
     ideas: ideas.map(formatStopForExport),
+    ...(links.length > 0 ? { links } : {}),
   };
 
   return plan;
@@ -209,19 +224,20 @@ export function buildExportPrompt(trip: Trip): string {
           stops: [
             { name: "Place Name", tag: "sight", query: "Place Name, City" },
             { name: "Restaurant Name", tag: "food", time: "12:30", query: "Restaurant Name, City", note: "Optional note" },
+            { name: "Optional Cafe", tag: "food", backup: true, query: "Optional Cafe, City" },
           ],
         },
       ],
-      ideas: [{ name: "Backup Spot", tag: "sight", query: "Backup Spot, City" }],
+      ideas: [{ name: "Unassigned Idea", tag: "sight", query: "Unassigned Idea, City" }],
     };
 
     return [
       "I'm planning a trip in Triplan. When I share my destination and preferences below, reply with a JSON code block in this exact format so I can import it directly:",
-      '- Valid "tag" values: "food", "sight", "shop", "transit", "hotel".',
-      '- Add "backup": true on optional/candidate stops inside a day (keeps their category and skips them from the route).',
+      '- Valid "tag" values: "food" (right Food & Dining side), "sight", "shop", "transit", "hotel" (left Places side).',
+      '- Add "backup": true on optional/candidate stops inside a day (highlighted in gold, keeps its category, and skipped from the route).',
       '- Only include "time" (24h "HH:MM") when a specific time is planned.',
       '- Include a specific "query" (e.g. "Senso-ji Temple, Tokyo") on every stop so Triplan can pin it on the map automatically.',
-      '- Put unassigned spots in "ideas".',
+      '- Put unassigned spots not yet on a day in "ideas".',
       "",
       "```json",
       JSON.stringify(template, null, 2),
@@ -230,17 +246,22 @@ export function buildExportPrompt(trip: Trip): string {
   }
 
   const plan = buildExportPlan(trip);
+  const readOnlyNote =
+    plan.links && plan.links.length > 0
+      ? '- "coords" and "links" are read-only context (saved links stay intact on import; "coords" helps optimize geography and spot misplaced pins).'
+      : '- "coords" is read-only context so you can optimize route geography and spot misplaced pins.';
+
   return [
     "Here is my Triplan itinerary. Please evaluate it and wait for my instructions (or share a brief review if I haven't asked for specific changes yet).",
     "",
     "When I ask for changes, reply with a JSON code block in this exact same format so I can merge it back into Triplan:",
     '- Keep each existing stop\'s "id" when keeping, editing, or moving it (preserves its pin, links, and photos).',
-    '- Valid "tag" values: "food", "sight", "shop", "transit", "hotel".',
-    '- Add "backup": true on optional/candidate stops inside a day (keeps their category and skips them from the route).',
+    '- Valid "tag" values: "food" (right Food & Dining side), "sight", "shop", "transit", "hotel" (left Places side).',
+    '- Add "backup": true on optional/candidate stops inside a day (highlighted in gold, keeps its category, and skipped from the route).',
     '- Only include "time" (24h "HH:MM") when a specific time is planned.',
-    '- "coords" is read-only context so you can optimize route geography and spot misplaced pins.',
+    readOnlyNote,
     '- For any new stop—or to re-pin an existing stop (add "repin": true)—include a specific "query" (e.g. "Ichiran Shibuya, Tokyo") so Triplan pins it automatically.',
-    '- You may return the whole trip or only the days/sections you changed ("ideas" holds unassigned/backup spots).',
+    '- You may return the whole trip or only the days/sections you changed ("ideas" holds unassigned spots not yet on a day).',
     "",
     "```json",
     JSON.stringify(plan, null, 2),
