@@ -270,7 +270,43 @@ export function parseOperation(raw: unknown): Operation | null {
         if (!parsed) return null;
         stops.push(parsed);
       }
-      return { type: "replaceTrip", stops };
+
+      const op: Extract<Operation, { type: "replaceTrip" }> = { type: "replaceTrip", stops };
+
+      if (raw.title !== undefined) {
+        if (typeof raw.title !== "string" || raw.title.length > MAX_NAME_LEN) return null;
+        op.title = raw.title;
+      }
+      if (raw.startDate !== undefined) {
+        if (!isValidDate(raw.startDate)) return null;
+        op.startDate = raw.startDate;
+      }
+      if (raw.dayCount !== undefined) {
+        if (!isValidDay(raw.dayCount)) return null;
+        op.dayCount = raw.dayCount;
+      }
+      if (raw.dayNotes !== undefined) {
+        if (!isRecord(raw.dayNotes)) return null;
+        const dayNotes: Record<number, string> = {};
+        for (const [k, v] of Object.entries(raw.dayNotes)) {
+          const d = Number(k);
+          if (!isValidDay(d) || typeof v !== "string" || v.length > MAX_NOTE_LEN) return null;
+          if (v !== "") dayNotes[d] = v;
+        }
+        op.dayNotes = dayNotes;
+      }
+      if (raw.dayTitles !== undefined) {
+        if (!isRecord(raw.dayTitles)) return null;
+        const dayTitles: Record<number, string> = {};
+        for (const [k, v] of Object.entries(raw.dayTitles)) {
+          const d = Number(k);
+          if (!isValidDay(d) || typeof v !== "string" || v.length > MAX_NAME_LEN) return null;
+          if (v !== "") dayTitles[d] = v;
+        }
+        op.dayTitles = dayTitles;
+      }
+
+      return op;
     }
     case "undo": {
       if (typeof raw.targetSeq !== "number" || !Number.isInteger(raw.targetSeq) || raw.targetSeq < 1) return null;

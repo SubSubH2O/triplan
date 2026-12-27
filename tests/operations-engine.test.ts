@@ -186,6 +186,29 @@ describe("operation engine", () => {
     const undoDelDay1 = applyOperation(db, "t1", { type: "undo", targetSeq: delDay1.seq });
     expect(undoDelDay1.trip.dayNotes).toEqual({ 1: "Bring umbrella" });
     expect(undoDelDay1.trip.dayTitles).toEqual({ 1: "Day One" });
+
+    // Atomic replaceTrip with metadata + dayTitles/dayNotes and 1-click undo
+    const atomicReplace = applyOperation(db, "t1", {
+      type: "replaceTrip",
+      title: "Kyoto Merge",
+      startDate: "2026-05-10",
+      dayCount: 3,
+      dayTitles: { 1: "Fushimi", 3: "Arashiyama" },
+      dayNotes: { 1: "Start early" },
+      stops: [{ ...makeStop("ky1", "Fushimi Inari"), day: 1 }],
+    });
+    expect(atomicReplace.trip.title).toBe("Kyoto Merge");
+    expect(atomicReplace.trip.startDate).toBe("2026-05-10");
+    expect(atomicReplace.trip.dayCount).toBe(3);
+    expect(atomicReplace.trip.dayTitles).toEqual({ 1: "Fushimi", 3: "Arashiyama" });
+    expect(atomicReplace.trip.dayNotes).toEqual({ 1: "Start early" });
+
+    const undoAtomic = applyOperation(db, "t1", { type: "undo", targetSeq: atomicReplace.seq });
+    expect(undoAtomic.trip.title).toBe("Tokyo Trip");
+    expect(undoAtomic.trip.startDate).toBe("2026-12-20");
+    expect(undoAtomic.trip.dayCount).toBe(2);
+    expect(undoAtomic.trip.dayTitles).toEqual({ 1: "Day One" });
+    expect(undoAtomic.trip.dayNotes).toEqual({ 1: "Bring umbrella" });
     db.close();
   });
 });

@@ -56,5 +56,13 @@ export type Operation =
   | { type: "setTripMeta"; title?: string; startDate?: string }
   | { type: "addDay" }
   | { type: "deleteDay"; day: number }
-  | { type: "replaceTrip"; stops: Stop[] }
+  | {
+      type: "replaceTrip";
+      stops: Stop[];
+      title?: string;
+      startDate?: string;
+      dayCount?: number;
+      dayNotes?: Record<number, string>;
+      dayTitles?: Record<number, string>;
+    }
   | { type: "undo"; targetSeq: number };
