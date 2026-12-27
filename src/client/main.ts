@@ -8,6 +8,16 @@ import { createIcon } from "./icons.js";
 import { createTripMap, type TripMap } from "./map.js";
 import { createMapsLinkElement } from "./maps-link-el.js";
 import { applyOpLocally } from "./optimistic.js";
+import {
+  buildExportPrompt,
+  buildMergedReplaceOp,
+  computePlanDiff,
+  parseImportedPlan,
+  type GeocodedPin,
+  type PlanChangeKind,
+  type PlanDiff,
+  type PlanPayload,
+} from "./plan-transfer.js";
 import { connectTripSync, type HistoryEntry, type SyncClient } from "./sync.js";
 
 interface ResolvedStop {
@@ -255,7 +265,6 @@ function renderTrip(tripId: string): void {
   let mapVisible = window.innerWidth > 900;
   let sync: SyncClient | null = null;
   let toastTimer: number | null = null;
-  let menuOpen = false;
 
   const photoCache = new Map<string, PlacePhoto[]>();
   const photoInflight = new Set<string>();
@@ -374,6 +383,19 @@ function renderTrip(tripId: string): void {
   mapToggleBtn.type = "button";
   mapToggleBtn.className = "bar-btn icon-only ghost desktop-map-toggle";
 
+  const transferBtn = document.createElement("button");
+  transferBtn.type = "button";
+  transferBtn.className = "bar-btn ghost transfer-trigger-btn";
+  transferBtn.title = "Export or import itinerary";
+  transferBtn.setAttribute("aria-label", "Export or import itinerary");
+  const transferLabel = document.createElement("span");
+  transferLabel.className = "transfer-trigger-label";
+  transferLabel.textContent = "Export";
+  transferBtn.append(createIcon("transfer", 14), transferLabel);
+  transferBtn.addEventListener("click", () => {
+    openTransferModal("export");
+  });
+
   const copyBtn = document.createElement("button");
   copyBtn.type = "button";
   copyBtn.className = "bar-btn share-pill";
@@ -391,16 +413,33 @@ function renderTrip(tripId: string): void {
     }
   });
 
-  const moreBtn = document.createElement("button");
-  moreBtn.type = "button";
-  moreBtn.className = "bar-btn icon-only ghost";
-  moreBtn.title = "More options";
-  moreBtn.setAttribute("aria-label", "More options");
-  moreBtn.setAttribute("aria-haspopup", "menu");
-  moreBtn.setAttribute("aria-expanded", "false");
-  moreBtn.append(createIcon("more", 16));
+  const deleteTripBtn = document.createElement("button");
+  deleteTripBtn.type = "button";
+  deleteTripBtn.className = "bar-btn icon-only ghost danger-ghost";
+  deleteTripBtn.title = "Delete trip";
+  deleteTripBtn.setAttribute("aria-label", "Delete trip");
+  deleteTripBtn.append(createIcon("trash", 15));
+  deleteTripBtn.addEventListener("click", async () => {
+    const choice = await showChoiceModal("Delete this trip permanently for everyone?", [
+      { label: "Delete trip", className: "danger", value: "delete" },
+      { label: "Cancel", value: "cancel" },
+    ]);
+    if (choice !== "delete") return;
+    try {
+      const res = await fetch(`/api/trips/${encodeURIComponent(tripId)}`, { method: "DELETE" });
+      if (!res.ok) {
+        showToast("Failed to delete trip", true);
+        return;
+      }
+      sync?.close();
+      history.pushState(null, "", "/");
+      renderHome();
+    } catch {
+      showToast("Network error while deleting trip", true);
+    }
+  });
 
-  topActions.append(undoBtn, mapToggleBtn, copyBtn, moreBtn);
+  topActions.append(undoBtn, mapToggleBtn, transferBtn, copyBtn, deleteTripBtn);
   utilityBar.append(brandGroup, topActions);
 
   // Hero Trip Title & Date Strip
@@ -445,34 +484,16 @@ function renderTrip(tripId: string): void {
   tripMetaStrip.append(dateWrap, routeBar);
   tripHero.append(tripTitleInput, tripMetaStrip);
 
-  // Fixed-position overflow popover so it never clips inside overflow:hidden ancestors
-  const overflowMenu = document.createElement("div");
-  overflowMenu.className = "overflow-menu";
-  overflowMenu.setAttribute("role", "menu");
-  overflowMenu.style.display = "none";
-
-  const exportPrintItem = document.createElement("button");
-  exportPrintItem.type = "button";
-  exportPrintItem.className = "overflow-item";
-  exportPrintItem.setAttribute("role", "menuitem");
-  exportPrintItem.append(createIcon("export", 14), document.createTextNode("Print / Save PDF"));
-  exportPrintItem.addEventListener("click", () => {
-    closeOverflowMenu();
+  function openPrintView() {
     const win = window.open("", "_blank");
     if (win) {
       win.document.write(buildPrintableHtml(currentTrip.stops));
       win.document.close();
       win.print();
     }
-  });
+  }
 
-  const exportMdItem = document.createElement("button");
-  exportMdItem.type = "button";
-  exportMdItem.className = "overflow-item";
-  exportMdItem.setAttribute("role", "menuitem");
-  exportMdItem.append(createIcon("note", 14), document.createTextNode("Download Markdown"));
-  exportMdItem.addEventListener("click", () => {
-    closeOverflowMenu();
+  function downloadMarkdown() {
     const blob = new Blob([buildMarkdownPlan(currentTrip.stops)], { type: "text/markdown" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -481,66 +502,529 @@ function renderTrip(tripId: string): void {
     a.click();
     URL.revokeObjectURL(url);
     showToast("Downloaded Markdown itinerary");
-  });
-
-  const menuDivider = document.createElement("div");
-  menuDivider.className = "overflow-divider";
-
-  const deleteTripItem = document.createElement("button");
-  deleteTripItem.type = "button";
-  deleteTripItem.className = "overflow-item danger";
-  deleteTripItem.setAttribute("role", "menuitem");
-  deleteTripItem.append(createIcon("trash", 14), document.createTextNode("Delete trip"));
-  deleteTripItem.addEventListener("click", async () => {
-    closeOverflowMenu();
-    const choice = await showChoiceModal("Delete this trip permanently for everyone?", [
-      { label: "Delete trip", className: "danger", value: "delete" },
-      { label: "Cancel", value: "cancel" },
-    ]);
-    if (choice !== "delete") return;
-    try {
-      const res = await fetch(`/api/trips/${encodeURIComponent(tripId)}`, { method: "DELETE" });
-      if (!res.ok) {
-        showToast("Failed to delete trip", true);
-        return;
-      }
-      sync?.close();
-      history.pushState(null, "", "/");
-      renderHome();
-    } catch {
-      showToast("Network error while deleting trip", true);
-    }
-  });
-
-  overflowMenu.append(exportPrintItem, exportMdItem, menuDivider, deleteTripItem);
-
-  function closeOverflowMenu() {
-    menuOpen = false;
-    overflowMenu.style.display = "none";
-    moreBtn.setAttribute("aria-expanded", "false");
   }
 
-  moreBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (menuOpen) {
-      closeOverflowMenu();
-      return;
-    }
-    const rect = moreBtn.getBoundingClientRect();
-    overflowMenu.style.display = "flex";
-    overflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
-    const menuHeight = overflowMenu.offsetHeight || 136;
-    if (rect.bottom + 6 + menuHeight > window.innerHeight - 8) {
-      overflowMenu.style.top = "auto";
-      overflowMenu.style.bottom = `${Math.max(8, Math.round(window.innerHeight - rect.top + 6))}px`;
-    } else {
-      overflowMenu.style.bottom = "auto";
-      overflowMenu.style.top = `${Math.round(rect.bottom + 6)}px`;
-    }
-    menuOpen = true;
-    moreBtn.setAttribute("aria-expanded", "true");
-    exportPrintItem.focus();
-  });
+  function openTransferModal(initialTab: "export" | "import") {
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const backdrop = document.createElement("div");
+    backdrop.className = "modal-backdrop";
+
+    const modal = document.createElement("div");
+    modal.className = "modal transfer-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", "Export and Import plan");
+
+    let activeTab: "export" | "import" = initialTab;
+    let parsedPlan: PlanPayload | null = null;
+    let currentDiff: PlanDiff | null = null;
+    let selectedKeys = new Set<string>();
+    let editingRaw = true;
+    let isApplying = false;
+    let applyAbort: AbortController | null = null;
+    let copyResetTimer: number | null = null;
+
+    const close = () => {
+      applyAbort?.abort();
+      if (copyResetTimer !== null) window.clearTimeout(copyResetTimer);
+      document.removeEventListener("keydown", onKeyDown);
+      backdrop.remove();
+      prevFocused?.focus();
+    };
+
+    const getFocusable = (): HTMLElement[] =>
+      Array.from(
+        modal.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), [href], input:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusable = getFocusable();
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (!first || !last) return;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) close();
+    });
+
+    // Header: Segmented Export | Import tabs + Close
+    const header = document.createElement("div");
+    header.className = "transfer-header";
+
+    const tabs = document.createElement("div");
+    tabs.className = "transfer-tabs";
+    tabs.setAttribute("role", "tablist");
+
+    const exportTabBtn = document.createElement("button");
+    exportTabBtn.type = "button";
+    exportTabBtn.className = "transfer-tab";
+    exportTabBtn.setAttribute("role", "tab");
+    exportTabBtn.textContent = "Export";
+
+    const importTabBtn = document.createElement("button");
+    importTabBtn.type = "button";
+    importTabBtn.className = "transfer-tab";
+    importTabBtn.setAttribute("role", "tab");
+    importTabBtn.textContent = "Import";
+
+    tabs.append(exportTabBtn, importTabBtn);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "icon-btn ghost";
+    closeBtn.setAttribute("aria-label", "Close");
+    closeBtn.appendChild(createIcon("close", 15));
+    closeBtn.addEventListener("click", close);
+
+    header.append(tabs, closeBtn);
+
+    // Export Panel
+    const exportPanel = document.createElement("div");
+    exportPanel.className = "transfer-panel";
+    exportPanel.setAttribute("role", "tabpanel");
+
+    const exportDesc = document.createElement("p");
+    exportDesc.className = "transfer-desc";
+    exportDesc.textContent =
+      "Copy your itinerary to reorganize or plan in another app, then paste the updated plan into Import.";
+
+    const exportText = buildExportPrompt(currentTrip);
+
+    const copyPlanBtn = document.createElement("button");
+    copyPlanBtn.type = "button";
+    copyPlanBtn.className = "primary transfer-copy-btn";
+    copyPlanBtn.append(createIcon("copy", 15), document.createTextNode("Copy plan"));
+    copyPlanBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(exportText);
+        copyPlanBtn.replaceChildren(createIcon("check", 15), document.createTextNode("Copied"));
+        showToast("Plan copied to clipboard");
+        if (copyResetTimer !== null) window.clearTimeout(copyResetTimer);
+        copyResetTimer = window.setTimeout(() => {
+          copyPlanBtn.replaceChildren(createIcon("copy", 15), document.createTextNode("Copy plan"));
+        }, 1800);
+      } catch {
+        showToast("Could not copy automatically — open Preview to copy manually", true);
+      }
+    });
+
+    const previewDetails = document.createElement("details");
+    previewDetails.className = "transfer-preview";
+    const previewSummary = document.createElement("summary");
+    previewSummary.textContent = "Preview text";
+    const previewPre = document.createElement("pre");
+    previewPre.className = "transfer-preview-code";
+    previewPre.textContent = exportText;
+    previewDetails.append(previewSummary, previewPre);
+
+    const secondaryExports = document.createElement("div");
+    secondaryExports.className = "transfer-secondary-row";
+
+    const mdBtn = document.createElement("button");
+    mdBtn.type = "button";
+    mdBtn.className = "transfer-secondary-btn";
+    mdBtn.append(createIcon("note", 13), document.createTextNode("Download Markdown"));
+    mdBtn.addEventListener("click", () => {
+      downloadMarkdown();
+      close();
+    });
+
+    const printBtn = document.createElement("button");
+    printBtn.type = "button";
+    printBtn.className = "transfer-secondary-btn";
+    printBtn.append(createIcon("export", 13), document.createTextNode("Print / Save PDF"));
+    printBtn.addEventListener("click", () => {
+      close();
+      openPrintView();
+    });
+
+    secondaryExports.append(mdBtn, printBtn);
+    exportPanel.append(exportDesc, copyPlanBtn, previewDetails, secondaryExports);
+
+    // Import Panel
+    const importPanel = document.createElement("div");
+    importPanel.className = "transfer-panel";
+    importPanel.setAttribute("role", "tabpanel");
+
+    const pasteWrap = document.createElement("div");
+    pasteWrap.className = "transfer-paste-wrap";
+
+    const pasteArea = document.createElement("textarea");
+    pasteArea.className = "transfer-textarea";
+    pasteArea.placeholder = "Paste an updated plan here…";
+    pasteArea.rows = 7;
+    pasteArea.setAttribute("aria-label", "Paste plan to import");
+
+    const errorAlert = document.createElement("div");
+    errorAlert.className = "transfer-error";
+    errorAlert.setAttribute("role", "alert");
+    errorAlert.style.display = "none";
+
+    pasteWrap.append(pasteArea, errorAlert);
+
+    const parsedBar = document.createElement("div");
+    parsedBar.className = "transfer-parsed-bar";
+    parsedBar.style.display = "none";
+
+    const parsedStatus = document.createElement("span");
+    parsedStatus.className = "transfer-parsed-status";
+
+    const editRawBtn = document.createElement("button");
+    editRawBtn.type = "button";
+    editRawBtn.className = "transfer-link-btn";
+    editRawBtn.textContent = "Edit pasted text";
+    editRawBtn.addEventListener("click", () => {
+      editingRaw = true;
+      renderImportView();
+      pasteArea.focus();
+    });
+
+    parsedBar.append(parsedStatus, editRawBtn);
+
+    const staleBanner = document.createElement("div");
+    staleBanner.className = "transfer-warning";
+    staleBanner.setAttribute("role", "status");
+    staleBanner.textContent =
+      "This trip was edited since you exported — review changes carefully before applying.";
+    staleBanner.style.display = "none";
+
+    const diffSummaryBar = document.createElement("div");
+    diffSummaryBar.className = "transfer-diff-summary";
+    diffSummaryBar.style.display = "none";
+
+    const diffList = document.createElement("div");
+    diffList.className = "transfer-diff-list";
+    diffList.style.display = "none";
+
+    const importFooter = document.createElement("div");
+    importFooter.className = "transfer-footer";
+
+    const undoHint = document.createElement("span");
+    undoHint.className = "transfer-undo-hint";
+    undoHint.textContent = "Undo reverts everything in 1 click";
+
+    const footerActions = document.createElement("div");
+    footerActions.className = "transfer-footer-actions";
+
+    const cancelImportBtn = document.createElement("button");
+    cancelImportBtn.type = "button";
+    cancelImportBtn.className = "bar-btn ghost";
+    cancelImportBtn.textContent = "Cancel";
+    cancelImportBtn.addEventListener("click", close);
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "primary transfer-apply-btn";
+    applyBtn.textContent = "Apply changes";
+    applyBtn.disabled = true;
+
+    footerActions.append(cancelImportBtn, applyBtn);
+    importFooter.append(undoHint, footerActions);
+
+    importPanel.append(pasteWrap, parsedBar, staleBanner, diffSummaryBar, diffList, importFooter);
+
+    const BADGE_LABEL: Record<PlanChangeKind, string> = {
+      add: "Added",
+      update: "Edited",
+      move: "Moved",
+      reorder: "Order",
+      remove: "Removed",
+    };
+
+    const BADGE_CLASS: Record<PlanChangeKind, string> = {
+      add: "diff-badge-add",
+      update: "diff-badge-edit",
+      move: "diff-badge-edit",
+      reorder: "diff-badge-edit",
+      remove: "diff-badge-remove",
+    };
+
+    const updateApplyButton = () => {
+      if (isApplying) return;
+      const count = selectedKeys.size;
+      applyBtn.disabled = !currentDiff || count === 0;
+      applyBtn.textContent = count === 0 ? "Apply changes" : `Apply ${count} ${count === 1 ? "change" : "changes"}`;
+    };
+
+    const renderImportView = () => {
+      if (!parsedPlan || !currentDiff) {
+        pasteWrap.style.display = "flex";
+        parsedBar.style.display = "none";
+        staleBanner.style.display = "none";
+        diffSummaryBar.style.display = "none";
+        diffList.style.display = "none";
+        updateApplyButton();
+        return;
+      }
+
+      pasteWrap.style.display = editingRaw ? "flex" : "none";
+      parsedBar.style.display = editingRaw ? "none" : "flex";
+      const totalChanges = currentDiff.items.length;
+      parsedStatus.textContent =
+        totalChanges === 0
+          ? "Plan matches your current trip"
+          : `Ready to review (${totalChanges} ${totalChanges === 1 ? "change" : "changes"})`;
+
+      staleBanner.style.display = currentDiff.stale ? "block" : "none";
+
+      // Summary strip
+      diffSummaryBar.replaceChildren();
+      if (totalChanges > 0) {
+        diffSummaryBar.style.display = "flex";
+        const pillsWrap = document.createElement("div");
+        pillsWrap.className = "transfer-summary-pills";
+
+        const added = currentDiff.counts.add;
+        const edited = currentDiff.counts.update + currentDiff.counts.move + currentDiff.counts.reorder;
+        const removed = currentDiff.counts.remove;
+
+        if (added > 0) {
+          const pill = document.createElement("span");
+          pill.className = "diff-pill diff-badge-add";
+          pill.textContent = `+${added} added`;
+          pillsWrap.appendChild(pill);
+        }
+        if (edited > 0) {
+          const pill = document.createElement("span");
+          pill.className = "diff-pill diff-badge-edit";
+          pill.textContent = `~${edited} updated`;
+          pillsWrap.appendChild(pill);
+        }
+        if (removed > 0) {
+          const pill = document.createElement("span");
+          pill.className = "diff-pill diff-badge-remove";
+          pill.textContent = `-${removed} removed`;
+          pillsWrap.appendChild(pill);
+        }
+
+        const toggleAllBtn = document.createElement("button");
+        toggleAllBtn.type = "button";
+        toggleAllBtn.className = "transfer-link-btn";
+        const allSelected = selectedKeys.size === totalChanges;
+        toggleAllBtn.textContent = allSelected ? "Deselect all" : "Select all";
+        toggleAllBtn.addEventListener("click", () => {
+          if (!currentDiff) return;
+          if (selectedKeys.size === currentDiff.items.length) {
+            selectedKeys.clear();
+          } else {
+            selectedKeys = new Set(currentDiff.items.map((i) => i.key));
+          }
+          renderImportView();
+        });
+
+        diffSummaryBar.append(pillsWrap, toggleAllBtn);
+      } else {
+        diffSummaryBar.style.display = "none";
+      }
+
+      // Grouped diff list
+      diffList.replaceChildren();
+      diffList.style.display = "flex";
+
+      if (totalChanges === 0) {
+        const empty = document.createElement("div");
+        empty.className = "transfer-diff-empty";
+        empty.textContent = "No changes detected — this plan already matches your current trip.";
+        diffList.appendChild(empty);
+      } else {
+        for (const group of currentDiff.groups) {
+          const section = document.createElement("div");
+          section.className = "transfer-diff-group";
+
+          const groupHead = document.createElement("div");
+          groupHead.className = "transfer-diff-group-head";
+          groupHead.textContent = group.label;
+          section.appendChild(groupHead);
+
+          for (const item of group.items) {
+            const row = document.createElement("label");
+            const checked = selectedKeys.has(item.key);
+            row.className = `transfer-diff-row${item.kind === "remove" ? " is-remove" : ""}${checked ? "" : " is-unchecked"}`;
+
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.className = "transfer-diff-check";
+            checkbox.checked = checked;
+            checkbox.addEventListener("change", () => {
+              if (checkbox.checked) selectedKeys.add(item.key);
+              else selectedKeys.delete(item.key);
+              row.classList.toggle("is-unchecked", !checkbox.checked);
+              updateApplyButton();
+            });
+
+            const badge = document.createElement("span");
+            badge.className = `diff-pill ${BADGE_CLASS[item.kind]}`;
+            badge.textContent = BADGE_LABEL[item.kind];
+
+            const textCol = document.createElement("span");
+            textCol.className = "transfer-diff-text";
+            const titleSpan = document.createElement("span");
+            titleSpan.className = "transfer-diff-title";
+            titleSpan.textContent = item.title;
+            const detailSpan = document.createElement("span");
+            detailSpan.className = "transfer-diff-detail";
+            detailSpan.textContent = item.detail;
+            textCol.append(titleSpan, detailSpan);
+
+            row.append(checkbox, badge, textCol);
+            section.appendChild(row);
+          }
+
+          diffList.appendChild(section);
+        }
+      }
+
+      updateApplyButton();
+    };
+
+    const parseText = (collapseOnSuccess: boolean) => {
+      const raw = pasteArea.value;
+      if (!raw.trim()) {
+        errorAlert.style.display = "none";
+        errorAlert.textContent = "";
+        parsedPlan = null;
+        currentDiff = null;
+        selectedKeys = new Set();
+        editingRaw = true;
+        renderImportView();
+        return;
+      }
+
+      const result = parseImportedPlan(raw);
+      if (!result.ok) {
+        errorAlert.textContent = result.error;
+        errorAlert.style.display = "block";
+        parsedPlan = null;
+        currentDiff = null;
+        selectedKeys = new Set();
+        renderImportView();
+        return;
+      }
+
+      errorAlert.style.display = "none";
+      errorAlert.textContent = "";
+      parsedPlan = result.plan;
+      currentDiff = computePlanDiff(currentTrip, result.plan);
+      selectedKeys = new Set(currentDiff.items.map((i) => i.key));
+      if (collapseOnSuccess) editingRaw = false;
+      renderImportView();
+    };
+
+    pasteArea.addEventListener("input", () => parseText(false));
+    pasteArea.addEventListener("paste", () => {
+      window.setTimeout(() => parseText(true), 0);
+    });
+
+    applyBtn.addEventListener("click", async () => {
+      if (!parsedPlan || !currentDiff || selectedKeys.size === 0 || isApplying) return;
+      isApplying = true;
+      applyAbort = new AbortController();
+      applyBtn.disabled = true;
+      applyBtn.setAttribute("aria-busy", "true");
+      exportTabBtn.disabled = true;
+      importTabBtn.disabled = true;
+
+      const selectedCount = selectedKeys.size;
+      const toGeocode = currentDiff.items.filter(
+        (item) => selectedKeys.has(item.key) && Boolean(item.geocodeQuery),
+      );
+      const geocodedPins = new Map<string, GeocodedPin>();
+
+      try {
+        for (let i = 0; i < toGeocode.length; i++) {
+          const item = toGeocode[i];
+          if (!item || !item.geocodeQuery) continue;
+          applyBtn.textContent = `Pinning places… ${i + 1} of ${toGeocode.length}`;
+          try {
+            const res = await fetch(`/api/geocode?q=${encodeURIComponent(item.geocodeQuery)}`, {
+              signal: applyAbort.signal,
+            });
+            if (res.ok) {
+              const data = (await res.json()) as { results?: GeoResult[] };
+              const top = data.results?.[0];
+              if (top) {
+                geocodedPins.set(item.key, { lat: top.lat, lng: top.lng, approximate: false });
+              }
+            }
+          } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") {
+              return;
+            }
+          }
+        }
+
+        if (applyAbort.signal.aborted) return;
+
+        const { op, unpinnedNewCount } = buildMergedReplaceOp(
+          currentTrip,
+          parsedPlan,
+          currentDiff,
+          selectedKeys,
+          geocodedPins,
+        );
+
+        const sent = dispatchOp(op);
+        close();
+        if (sent) {
+          if (unpinnedNewCount > 0) {
+            showToast(
+              `Applied ${selectedCount} ${selectedCount === 1 ? "change" : "changes"} — ${unpinnedNewCount} imported unpinned`,
+            );
+          } else {
+            showToast(`Applied ${selectedCount} ${selectedCount === 1 ? "change" : "changes"}`);
+          }
+        }
+      } finally {
+        isApplying = false;
+        applyBtn.removeAttribute("aria-busy");
+        exportTabBtn.disabled = false;
+        importTabBtn.disabled = false;
+      }
+    });
+
+    const setTab = (tab: "export" | "import") => {
+      activeTab = tab;
+      exportTabBtn.classList.toggle("active", tab === "export");
+      importTabBtn.classList.toggle("active", tab === "import");
+      exportTabBtn.setAttribute("aria-selected", String(tab === "export"));
+      importTabBtn.setAttribute("aria-selected", String(tab === "import"));
+      exportPanel.style.display = tab === "export" ? "flex" : "none";
+      importPanel.style.display = tab === "import" ? "flex" : "none";
+      if (tab === "import") {
+        renderImportView();
+        if (editingRaw) pasteArea.focus();
+      } else {
+        copyPlanBtn.focus();
+      }
+    };
+
+    exportTabBtn.addEventListener("click", () => setTab("export"));
+    importTabBtn.addEventListener("click", () => setTab("import"));
+
+    modal.append(header, exportPanel, importPanel);
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+    setTab(activeTab);
+  }
 
   // Quick Capture / Search Pill Command Bar
   const pasteBox = document.createElement("div");
@@ -817,7 +1301,7 @@ function renderTrip(tripId: string): void {
   mobileToggleBtn.type = "button";
   mobileToggleBtn.className = "mobile-view-toggle";
 
-  layout.append(sidebar, mapPane, detailSheet, mobileToggleBtn, overflowMenu, toastEl);
+  layout.append(sidebar, mapPane, detailSheet, mobileToggleBtn, toastEl);
   appEl.appendChild(layout);
 
   function showToast(text: string, isError = false) {
@@ -960,11 +1444,6 @@ function renderTrip(tripId: string): void {
   // Global keyboard & click handlers
   const onGlobalKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
-      if (menuOpen) {
-        closeOverflowMenu();
-        moreBtn.focus();
-        return;
-      }
       if (selectedStopId) {
         closeDetailSheet(true);
         return;
@@ -986,9 +1465,6 @@ function renderTrip(tripId: string): void {
 
   const onGlobalClick = (e: MouseEvent) => {
     const node = e.target as Node;
-    if (menuOpen && !overflowMenu.contains(node) && !moreBtn.contains(node)) {
-      closeOverflowMenu();
-    }
     if (suggestionsEl.style.display !== "none" && !pasteBox.contains(node)) {
       hideSuggestions();
     }

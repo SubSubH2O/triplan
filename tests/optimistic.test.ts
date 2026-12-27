@@ -136,10 +136,19 @@ describe("applyOpLocally", () => {
     const trip = makeTrip();
     const replaced = applyOpLocally(trip, {
       type: "replaceTrip",
+      title: "Merged Trip",
+      startDate: "2026-06-01",
+      dayCount: 4,
+      dayTitles: { 1: "First" },
+      dayNotes: { 1: "Note" },
       stops: [makeStop("z", { day: 3 })],
     });
     expect(replaced.stops.map((s) => s.id)).toEqual(["z"]);
-    expect(replaced.dayCount).toBe(3);
+    expect(replaced.dayCount).toBe(4);
+    expect(replaced.title).toBe("Merged Trip");
+    expect(replaced.startDate).toBe("2026-06-01");
+    expect(replaced.dayTitles).toEqual({ 1: "First" });
+    expect(replaced.dayNotes).toEqual({ 1: "Note" });
 
     // deleteDay when dayCount === 1 keeps dayCount at 1 and clears day 1 stops
     const singleDay = makeTrip({ dayCount: 1, stops: [makeStop("a", { day: 1 })] });

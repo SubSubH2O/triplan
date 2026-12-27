@@ -19,9 +19,10 @@ type IconName =
   | "route"
   | "search"
   | "calendar"
-  | "more"
   | "check"
-  | "externalLink";
+  | "externalLink"
+  | "copy"
+  | "transfer";
 
 const ICON_PATHS: Record<IconName, string[]> = {
   grip: [
@@ -91,16 +92,21 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M8 2v4",
     "M3 10h18",
   ],
-  more: [
-    "M12 12h.01",
-    "M19 12h.01",
-    "M5 12h.01",
-  ],
   check: ["M20 6L9 17l-5-5"],
   externalLink: [
     "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
     "M15 3h6v6",
     "M10 14L21 3",
+  ],
+  copy: [
+    "M9 9h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2z",
+    "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
+  ],
+  transfer: [
+    "M17 3l4 4-4 4",
+    "M21 7H9",
+    "M7 21l-4-4 4-4",
+    "M3 17h12",
   ],
 };
 
@@ -112,7 +118,7 @@ export function createIcon(name: IconName, size = 15): SVGSVGElement {
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", name === "grip" || name === "more" ? "2.5" : "1.75");
+  svg.setAttribute("stroke-width", name === "grip" ? "2.5" : "1.75");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");

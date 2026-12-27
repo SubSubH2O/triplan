@@ -180,12 +180,35 @@ export function applyOpLocally(trip: Trip, op: Operation): Trip {
     }
 
     case "replaceTrip": {
-      const maxDay = op.stops.reduce((m, s) => Math.max(m, s.day ?? 1), dayCount);
-      return {
+      const nextDayNotes = op.dayNotes ?? trip.dayNotes ?? {};
+      const nextDayTitles = op.dayTitles ?? trip.dayTitles ?? {};
+      const baseDayCount = op.dayCount ?? dayCount;
+      let maxDay = Math.max(1, baseDayCount);
+      for (const s of op.stops) {
+        maxDay = Math.max(maxDay, s.day ?? 1);
+      }
+      for (const k of Object.keys(nextDayNotes)) {
+        maxDay = Math.max(maxDay, Number(k));
+      }
+      for (const k of Object.keys(nextDayTitles)) {
+        maxDay = Math.max(maxDay, Number(k));
+      }
+      const next: Trip = {
         ...trip,
         dayCount: maxDay,
+        dayNotes: nextDayNotes,
+        dayTitles: nextDayTitles,
         stops: op.stops.map((s) => ({ ...s, day: s.day ?? 1 })),
       };
+      if (op.title !== undefined) {
+        if (op.title === "") delete next.title;
+        else next.title = op.title;
+      }
+      if (op.startDate !== undefined) {
+        if (op.startDate === "") delete next.startDate;
+        else next.startDate = op.startDate;
+      }
+      return next;
     }
 
     case "undo": {
