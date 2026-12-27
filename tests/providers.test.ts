@@ -142,36 +142,95 @@ describe("osrm", () => {
     expect(res).toEqual([{ name: "KLCC, Kuala Lumpur, Malaysia", lat: 3.15, lng: 101.71 }]);
   });
 
-  it("fetches Wikipedia/Commons thumbnails via photo provider", async () => {
+  it("fetches geo-verified Wikipedia thumbnails and rejects far-away matches", async () => {
     const photos = createPhotoProvider("TriplanTest/1.0", async (url) => {
       const u = String(url);
-      if (u.includes("en.wikipedia.org")) {
+      if (u.includes("generator=search")) {
         return new Response(
           JSON.stringify({
             query: {
               pages: {
-                "1": { title: "Petronas Towers", thumbnail: { source: "https://upload.wikimedia.org/a.jpg" } },
+                "1": {
+                  title: "Yasaka Shrine",
+                  coordinates: [{ lat: 35.0037, lon: 135.7785 }],
+                  thumbnail: { source: "https://upload.wikimedia.org/yasaka.jpg" },
+                },
+                "2": {
+                  title: "Yasaka Far Away",
+                  coordinates: [{ lat: 35.68, lon: 139.76 }],
+                  thumbnail: { source: "https://upload.wikimedia.org/wrong.jpg" },
+                },
+                "3": {
+                  title: "Yasaka Map",
+                  coordinates: [{ lat: 35.0038, lon: 135.7784 }],
+                  thumbnail: { source: "https://upload.wikimedia.org/yasaka_map.png" },
+                },
               },
             },
           }),
           { status: 200 },
         );
       }
+      return new Response(JSON.stringify({ query: { pages: {} } }), { status: 200 });
+    });
+
+    const list = await photos.getPhotos("Yasaka Shrine, Kyoto", 35.0037, 135.7785);
+    expect(list).toEqual([{ url: "https://upload.wikimedia.org/yasaka.jpg", caption: "Yasaka Shrine" }]);
+  });
+
+  it("falls back to geosearch only when title tokens match and skips unrelated nearby landmarks", async () => {
+    const photos = createPhotoProvider("TriplanTest/1.0", async (url) => {
+      const u = String(url);
+      if (u.includes("generator=search")) {
+        return new Response(JSON.stringify({ query: { pages: {} } }), { status: 200 });
+      }
       return new Response(
         JSON.stringify({
           query: {
             pages: {
-              "2": { title: "File:B.png", imageinfo: [{ thumburl: "https://upload.wikimedia.org/b.png" }] },
+              "10": {
+                title: "Yasaka Shrine",
+                thumbnail: { source: "https://upload.wikimedia.org/yasaka.jpg" },
+              },
+              "11": {
+                title: "Gion Tsujiri",
+                thumbnail: { source: "https://upload.wikimedia.org/tsujiri.jpg" },
+              },
             },
           },
         }),
         { status: 200 },
       );
     });
+
+    const matched = await photos.getPhotos("Gion Tsujiri Main Shop", 35.0037, 135.7751);
+    expect(matched).toEqual([{ url: "https://upload.wikimedia.org/tsujiri.jpg", caption: "Gion Tsujiri" }]);
+
+    const unmatched = await photos.getPhotos("Random Ramen Joint", 35.0037, 135.7785);
+    expect(unmatched).toEqual([]);
+  });
+
+  it("requires title token overlap when coordinates are omitted", async () => {
+    const photos = createPhotoProvider("TriplanTest/1.0", async () =>
+      new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              "1": {
+                title: "Petronas Towers",
+                thumbnail: { source: "https://upload.wikimedia.org/a.jpg" },
+              },
+              "2": {
+                title: "Unrelated Article",
+                thumbnail: { source: "https://upload.wikimedia.org/b.jpg" },
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+    );
     const list = await photos.getPhotos("Petronas Towers, KL");
-    expect(list).toEqual([
-      { url: "https://upload.wikimedia.org/a.jpg", caption: "Petronas Towers" },
-      { url: "https://upload.wikimedia.org/b.png", caption: "B.png" },
-    ]);
+    expect(list).toEqual([{ url: "https://upload.wikimedia.org/a.jpg", caption: "Petronas Towers" }]);
   });
 });
