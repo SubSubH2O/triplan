@@ -131,14 +131,39 @@ describe("plan-transfer", () => {
     expect(parsed.plan.baseSeq).toBe(10);
   });
 
-  it("returns friendly errors for broken or unrelated input", () => {
-    const badJson = parseImportedPlan("```json\n{ broken");
-    expect(badJson.ok).toBe(false);
-    if (!badJson.ok) expect(badJson.error).toMatch(/incomplete|cut off|valid plan/i);
+  it("returns detailed errors pinpointing syntax and structural problems", () => {
+    const noJson = parseImportedPlan("just some plain chat text");
+    expect(noJson.ok).toBe(false);
+    if (!noJson.ok) expect(noJson.error).toMatch(/No JSON block found/i);
+
+    const truncated = parseImportedPlan('```json\n{\n  "title": "Tokyo"');
+    expect(truncated.ok).toBe(false);
+    if (!truncated.ok) expect(truncated.error).toMatch(/cut off/i);
+
+    const syntaxErr = parseImportedPlan('```json\n{\n  "title": "Tokyo"\n  "days": []\n}\n```');
+    expect(syntaxErr.ok).toBe(false);
+    if (!syntaxErr.ok) {
+      expect(syntaxErr.error).toMatch(/JSON syntax error at line \d+, col \d+/i);
+      expect(syntaxErr.error).toContain("near");
+    }
 
     const unrelated = parseImportedPlan('{"hello": "world"}');
     expect(unrelated.ok).toBe(false);
-    if (!unrelated.ok) expect(unrelated.error).toMatch(/days, ideas/i);
+    if (!unrelated.ok) expect(unrelated.error).toContain("found: hello");
+
+    const badDate = parseImportedPlan('{"startDate": "05/01/2026"}');
+    expect(badDate.ok).toBe(false);
+    if (!badDate.ok) expect(badDate.error).toContain('Invalid "startDate" ("05/01/2026")');
+
+    const badDay = parseImportedPlan('{"days": [{"day": 0, "stops": []}]}');
+    expect(badDay.ok).toBe(false);
+    if (!badDay.ok) expect(badDay.error).toContain("Invalid days[1].day (0)");
+
+    const badStop = parseImportedPlan(
+      '{"days": [{"day": 2, "stops": [{"name": "Ok"}, {"tag": "food"}]}]}',
+    );
+    expect(badStop.ok).toBe(false);
+    if (!badStop.ok) expect(badStop.error).toContain("Invalid Day 2, stop #2");
   });
 
   it("supports smart partial merge: editing only Day 1 leaves Day 2 and Ideas untouched", () => {

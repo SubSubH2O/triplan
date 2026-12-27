@@ -292,6 +292,14 @@ function extractJsonCandidates(rawText: string): string[] {
     const lastBrace = rawText.lastIndexOf("}");
     if (firstBrace !== -1 && lastBrace > firstBrace) {
       candidates.push(rawText.slice(firstBrace, lastBrace + 1));
+    } else if (candidates.length === 0) {
+      const openFence = /```(?:json)?\s*([\s\S]+)$/i.exec(rawText);
+      const openInner = openFence?.[1]?.trim();
+      if (openInner?.startsWith("{")) {
+        candidates.push(openInner);
+      } else if (firstBrace !== -1) {
+        candidates.push(rawText.slice(firstBrace).trim());
+      }
     }
   }
   return candidates;
@@ -334,6 +342,69 @@ function parsePlanStop(raw: unknown): PlanStopPayload | null {
   return stop;
 }
 
+function offsetToLineCol(text: string, offset: number): { line: number; col: number } {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  const slice = text.slice(0, clamped);
+  const lines = slice.split("\n");
+  return { line: lines.length, col: (lines[lines.length - 1]?.length ?? 0) + 1 };
+}
+
+function lineColToOffset(text: string, line: number, col: number): number {
+  const lines = text.split("\n");
+  let offset = 0;
+  for (let i = 0; i < Math.min(line - 1, lines.length); i++) {
+    offset += (lines[i]?.length ?? 0) + 1;
+  }
+  return Math.max(0, Math.min(offset + Math.max(0, col - 1), text.length));
+}
+
+function formatJsonSyntaxError(candidate: string, err: unknown): string {
+  const rawMsg = err instanceof Error ? err.message : "";
+  const lower = rawMsg.toLowerCase();
+
+  if (lower.includes("unexpected end of json") || lower.includes("end of input") || lower.includes("eof")) {
+    const lineCount = candidate.split("\n").length;
+    return `JSON syntax error: looks cut off at the end (line ${lineCount}) — make sure you copied the closing '}'.`;
+  }
+
+  const lineColMatch = rawMsg.match(/line\s+(\d+)\s+column\s+(\d+)/i);
+  const posMatch = rawMsg.match(/position\s+(\d+)/i);
+
+  let line: number | null = null;
+  let col: number | null = null;
+  let offset: number | null = null;
+
+  if (lineColMatch) {
+    line = Number(lineColMatch[1]);
+    col = Number(lineColMatch[2]);
+    offset = lineColToOffset(candidate, line, col);
+  } else if (posMatch) {
+    offset = Number(posMatch[1]);
+    const lc = offsetToLineCol(candidate, offset);
+    line = lc.line;
+    col = lc.col;
+  }
+
+  const cleanReason = rawMsg.replace(/\s*\(line\s+\d+\s+column\s+\d+\)\s*$/i, "").replace(/\s+at\s+position\s+\d+/i, "").trim();
+
+  if (offset !== null && offset >= candidate.trimEnd().length) {
+    const lineCount = candidate.trimEnd().split("\n").length;
+    return `JSON syntax error: looks cut off at the end (line ${lineCount}) — make sure you copied the closing '}'.`;
+  }
+
+  if (line !== null && col !== null && offset !== null) {
+    const start = Math.max(0, offset - 16);
+    const end = Math.min(candidate.length, offset + 20);
+    const snippet = candidate.slice(start, end).replace(/\s+/g, " ").trim();
+    const reasonPart = cleanReason ? `: ${cleanReason}` : "";
+    return snippet
+      ? `JSON syntax error at line ${line}, col ${col}${reasonPart} near "${snippet}"`
+      : `JSON syntax error at line ${line}, col ${col}${reasonPart}`;
+  }
+
+  return cleanReason ? `JSON syntax error: ${cleanReason}` : "JSON syntax error: invalid JSON format.";
+}
+
 /** Extract and validate a pasted Triplan JSON block (works even when wrapped in chat prose). */
 export function parseImportedPlan(rawText: string): ParsePlanResult {
   const trimmed = rawText.trim();
@@ -345,12 +416,12 @@ export function parseImportedPlan(rawText: string): ParsePlanResult {
   if (candidates.length === 0) {
     return {
       ok: false,
-      error: "Couldn't find a valid plan in what you pasted. Make sure you copied the full JSON block.",
+      error: "No JSON block found — paste the full { ... } block or the reply containing ```json ... ```.",
     };
   }
 
   let parsedObj: Record<string, unknown> | null = null;
-  let hadSyntaxError = false;
+  let firstSyntaxError: string | null = null;
 
   for (const candidate of candidates) {
     try {
@@ -359,17 +430,17 @@ export function parseImportedPlan(rawText: string): ParsePlanResult {
         parsedObj = val;
         break;
       }
-    } catch {
-      hadSyntaxError = true;
+    } catch (err) {
+      if (firstSyntaxError === null) {
+        firstSyntaxError = formatJsonSyntaxError(candidate, err);
+      }
     }
   }
 
   if (!parsedObj) {
     return {
       ok: false,
-      error: hadSyntaxError
-        ? "The pasted plan looks incomplete or cut off. Try copying the entire JSON block again."
-        : "Couldn't find a valid plan in what you pasted.",
+      error: firstSyntaxError ?? "Couldn't find a valid JSON object in what you pasted.",
     };
   }
 
@@ -379,9 +450,11 @@ export function parseImportedPlan(rawText: string): ParsePlanResult {
   const hasStartDate = parsedObj.startDate !== undefined;
 
   if (!hasDays && !hasIdeas && !hasTitle && !hasStartDate) {
+    const keys = Object.keys(parsedObj);
+    const found = keys.length > 0 ? ` (found: ${keys.slice(0, 5).join(", ")})` : "";
     return {
       ok: false,
-      error: "This JSON doesn't contain any trip days, ideas, or trip details to import.",
+      error: `This JSON doesn't contain any trip "days", "ideas", "title", or "startDate" to import${found}.`,
     };
   }
 
@@ -393,7 +466,7 @@ export function parseImportedPlan(rawText: string): ParsePlanResult {
 
   if (hasTitle) {
     if (typeof parsedObj.title !== "string") {
-      return { ok: false, error: 'Trip "title" must be text.' };
+      return { ok: false, error: `Invalid "title": expected text, got ${typeof parsedObj.title}.` };
     }
     plan.title = parsedObj.title.trim().slice(0, MAX_NAME_LEN);
   }
@@ -403,7 +476,10 @@ export function parseImportedPlan(rawText: string): ParsePlanResult {
       typeof parsedObj.startDate !== "string" ||
       (parsedObj.startDate.trim() !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(parsedObj.startDate.trim()))
     ) {
-      return { ok: false, error: 'Trip "startDate" must be formatted as YYYY-MM-DD.' };
+      return {
+        ok: false,
+        error: `Invalid "startDate" (${JSON.stringify(parsedObj.startDate)}): expected YYYY-MM-DD (e.g. "2026-05-01").`,
+      };
     }
     plan.startDate = parsedObj.startDate.trim();
   }
@@ -413,25 +489,39 @@ export function parseImportedPlan(rawText: string): ParsePlanResult {
 
   if (hasDays) {
     if (!Array.isArray(parsedObj.days)) {
-      return { ok: false, error: '"days" must be a list of day objects.' };
+      return { ok: false, error: 'Invalid "days": expected an array of day objects.' };
     }
     const dayMap = new Map<number, PlanDayPayload>();
-    for (const rawDay of parsedObj.days) {
+    for (let i = 0; i < parsedObj.days.length; i++) {
+      const rawDay = parsedObj.days[i];
       if (!isRecord(rawDay)) {
-        return { ok: false, error: "Each item in \"days\" must be an object with a day number and stops list." };
+        return {
+          ok: false,
+          error: `Invalid days[${i + 1}]: expected an object with "day" and "stops".`,
+        };
       }
       const dayNum = rawDay.day;
       if (typeof dayNum !== "number" || !Number.isInteger(dayNum) || dayNum < 1 || dayNum > 365) {
-        return { ok: false, error: "Each day must have a valid day number (1–365)." };
+        return {
+          ok: false,
+          error: `Invalid days[${i + 1}].day (${JSON.stringify(dayNum)}): must be a whole number 1–365.`,
+        };
       }
       if (!Array.isArray(rawDay.stops)) {
-        return { ok: false, error: `Day ${dayNum} is missing a "stops" list.` };
+        return {
+          ok: false,
+          error: `Invalid Day ${dayNum} "stops": expected an array of stops.`,
+        };
       }
       const stops: PlanStopPayload[] = [];
-      for (const rawStop of rawDay.stops) {
+      for (let j = 0; j < rawDay.stops.length; j++) {
+        const rawStop = rawDay.stops[j];
         const stop = parsePlanStop(rawStop);
         if (!stop) {
-          return { ok: false, error: `Day ${dayNum} contains a stop without a valid "name".` };
+          const reason = isRecord(rawStop)
+            ? 'missing a non-empty "name" string.'
+            : 'expected a stop object with "name".';
+          return { ok: false, error: `Invalid Day ${dayNum}, stop #${j + 1}: ${reason}` };
         }
         if (stop.id) {
           if (seenIds.has(stop.id)) {
@@ -453,13 +543,17 @@ export function parseImportedPlan(rawText: string): ParsePlanResult {
 
   if (hasIdeas) {
     if (!Array.isArray(parsedObj.ideas)) {
-      return { ok: false, error: '"ideas" must be a list of stops.' };
+      return { ok: false, error: 'Invalid "ideas": expected an array of stops.' };
     }
     const ideas: PlanStopPayload[] = [];
-    for (const rawStop of parsedObj.ideas) {
+    for (let j = 0; j < parsedObj.ideas.length; j++) {
+      const rawStop = parsedObj.ideas[j];
       const stop = parsePlanStop(rawStop);
       if (!stop) {
-        return { ok: false, error: 'Ideas contains a stop without a valid "name".' };
+        const reason = isRecord(rawStop)
+          ? 'missing a non-empty "name" string.'
+          : 'expected a stop object with "name".';
+        return { ok: false, error: `Invalid Ideas, stop #${j + 1}: ${reason}` };
       }
       if (stop.id) {
         if (seenIds.has(stop.id)) {
