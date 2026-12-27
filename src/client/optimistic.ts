@@ -77,6 +77,9 @@ export function applyOpLocally(trip: Trip, op: Operation): Trip {
           if (p.tag === "") delete next.tag;
           else next.tag = p.tag;
         }
+        if (p.backup !== undefined) {
+          next.backup = p.backup;
+        }
         if (p.whiteboard !== undefined) {
           next.whiteboard = p.whiteboard;
         }

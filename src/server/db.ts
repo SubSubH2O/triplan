@@ -23,6 +23,7 @@ export interface StopRow {
   day: number;
   time: string;
   tag: string;
+  backup: number | null;
   whiteboard: number | null;
   deleted: number;
 }
@@ -82,6 +83,7 @@ export function openDb(dbPath: string): Database.Database {
       day INTEGER NOT NULL DEFAULT 1,
       time TEXT NOT NULL DEFAULT '',
       tag TEXT NOT NULL DEFAULT '',
+      backup INTEGER,
       whiteboard INTEGER,
       deleted INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (trip_id, id),
@@ -146,6 +148,9 @@ export function openDb(dbPath: string): Database.Database {
   if (!cols.some((c) => c.name === "tag")) {
     db.exec("ALTER TABLE stops ADD COLUMN tag TEXT NOT NULL DEFAULT ''");
   }
+  if (!cols.some((c) => c.name === "backup")) {
+    db.exec("ALTER TABLE stops ADD COLUMN backup INTEGER");
+  }
   if (!cols.some((c) => c.name === "whiteboard")) {
     db.exec("ALTER TABLE stops ADD COLUMN whiteboard INTEGER");
   }
@@ -180,7 +185,7 @@ export function getTripRecord(db: Database.Database, id: string): TripRow | null
 export function getActiveStopRows(db: Database.Database, tripId: string): StopRow[] {
   return db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, whiteboard, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, backup, whiteboard, deleted
        FROM stops WHERE trip_id = ? AND deleted = 0 ORDER BY position ASC`,
     )
     .all(tripId) as StopRow[];
@@ -189,7 +194,7 @@ export function getActiveStopRows(db: Database.Database, tripId: string): StopRo
 export function getStopRow(db: Database.Database, tripId: string, stopId: string): StopRow | null {
   const row = db
     .prepare(
-      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, whiteboard, deleted
+      `SELECT trip_id, id, position, name, description, note, lat, lng, approximate, place_id, source_url, link_url, preview_image, day, time, tag, backup, whiteboard, deleted
        FROM stops WHERE trip_id = ? AND id = ?`,
     )
     .get(tripId, stopId) as StopRow | undefined;

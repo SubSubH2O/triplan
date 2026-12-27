@@ -4,12 +4,10 @@ type IconName =
   | "grip"
   | "undo"
   | "share"
-  | "export"
   | "map"
   | "list"
   | "trash"
   | "note"
-  | "sort"
   | "chevronDown"
   | "pin"
   | "plus"
@@ -38,11 +36,6 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71",
     "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71",
   ],
-  export: [
-    "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
-    "M7 10l5 5 5-5",
-    "M12 15V3",
-  ],
   map: [
     "M1 6v16l7-4 8 4 7-4V2l-7 4-8-4-7 4z",
     "M8 2v16",
@@ -67,7 +60,6 @@ const ICON_PATHS: Record<IconName, string[]> = {
     "M16 13H8",
     "M16 17H8",
   ],
-  sort: ["M3 6h18", "M7 12h10", "M11 18h2"],
   chevronDown: ["M6 9l6 6 6-6"],
   pin: [
     "M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z",

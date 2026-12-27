@@ -132,6 +132,11 @@ function parseStop(raw: unknown): Stop | null {
     if (raw.tag) stop.tag = raw.tag;
   }
 
+  if (raw.backup !== undefined) {
+    if (typeof raw.backup !== "boolean") return null;
+    stop.backup = raw.backup;
+  }
+
   if (raw.whiteboard !== undefined) {
     if (typeof raw.whiteboard !== "boolean") return null;
     stop.whiteboard = raw.whiteboard;
@@ -189,6 +194,11 @@ function parseStopPatch(raw: unknown): StopPatch | null {
   if (raw.tag !== undefined) {
     if (!isValidTag(raw.tag)) return null;
     patch.tag = raw.tag;
+    keys++;
+  }
+  if (raw.backup !== undefined) {
+    if (typeof raw.backup !== "boolean") return null;
+    patch.backup = raw.backup;
     keys++;
   }
   if (raw.whiteboard !== undefined) {
