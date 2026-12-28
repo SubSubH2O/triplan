@@ -1037,16 +1037,16 @@ function renderTrip(tripId: string): void {
   stopListEl.className = "stop-list timeline-list";
 
   function computeStopAfterId(movedId: string, newIdx: number): string | null {
-    const orderedIds = Array.from(stopListEl.querySelectorAll<HTMLElement>("[data-stop-id]"))
+    const orderedIds = Array.from(stopListEl.querySelectorAll<HTMLElement>(".timeline-row[data-stop-id]"))
       .map((el) => el.dataset.stopId)
       .filter((id): id is string => Boolean(id));
     if (newIdx > 0) {
       return orderedIds[newIdx - 1] ?? null;
     }
-    const visibleStops = getVisibleDayStops();
-    const firstVisibleStop = visibleStops.find((s) => s.id !== movedId);
-    if (firstVisibleStop) {
-      const globalIdx = currentTrip.stops.findIndex((s) => s.id === firstVisibleStop.id);
+    const plannedStops = getDayStops().filter((s) => !isBackupStop(s));
+    const firstPlanned = plannedStops.find((s) => s.id !== movedId);
+    if (firstPlanned) {
+      const globalIdx = currentTrip.stops.findIndex((s) => s.id === firstPlanned.id);
       return globalIdx > 0 ? (currentTrip.stops[globalIdx - 1]?.id ?? null) : null;
     }
     const dayStops = getDayStops();
@@ -1074,7 +1074,7 @@ function renderTrip(tripId: string): void {
       if (evt.from !== evt.to) return;
       const movedId = (evt.item as HTMLElement).dataset.stopId;
       if (movedId && evt.oldIndex !== evt.newIndex && activeDay !== 0) {
-        const rows = Array.from(stopListEl.querySelectorAll<HTMLElement>("[data-stop-id]"));
+        const rows = Array.from(stopListEl.querySelectorAll<HTMLElement>(".timeline-row[data-stop-id]"));
         const idx = rows.findIndex((el) => el.dataset.stopId === movedId);
         if (idx !== -1) {
           dispatchOp({ type: "moveStop", stopId: movedId, afterId: computeStopAfterId(movedId, idx) });
@@ -2859,7 +2859,6 @@ function renderTrip(tripId: string): void {
     thumbGeneration++;
     const prevScrollTop = timelineScroll.scrollTop;
     stopListEl.innerHTML = "";
-    const allDayStops = getDayStops();
     const dayStops = getVisibleDayStops();
     const isIdeas = activeDay === 0;
     const thumbTargets: { stop: Stop; container: HTMLElement; insertBefore?: boolean }[] = [];
@@ -3016,8 +3015,10 @@ function renderTrip(tripId: string): void {
     }
 
     const dayLinks = getWhiteboardStops(activeDay);
+    const plannedStops = dayStops.filter((s) => !isBackupStop(s));
+    const backupStops = showBackups ? dayStops.filter((s) => isBackupStop(s)) : [];
 
-    if (allDayStops.length === 0) {
+    if (plannedStops.length === 0 && backupStops.length === 0) {
       const ghostRow = document.createElement("div");
       ghostRow.className = "timeline-row ghost-row";
 
@@ -3075,19 +3076,19 @@ function renderTrip(tripId: string): void {
       return;
     }
 
+    timelineAxis.style.display = plannedStops.length === 0 ? "none" : "";
+
     let pinNumber = 0;
 
-    dayStops.forEach((stop) => {
-      const backup = isBackupStop(stop);
+    plannedStops.forEach((stop) => {
       const isRouted = stop.lat !== null && stop.lng !== null;
-      if (isRouted && !backup) pinNumber++;
+      if (isRouted) pinNumber++;
 
       const isFood = stop.tag === "food";
       const row = document.createElement("div");
       row.className = [
         "timeline-row",
         isFood ? "side-right" : "side-left",
-        backup ? "is-backup" : "",
         stop.id === selectedStopId ? "selected" : "",
         stop.id === highlightedStopId ? "remote-highlight" : "",
       ]
@@ -3197,17 +3198,12 @@ function renderTrip(tripId: string): void {
       dot.className = [
         "timeline-dot",
         !isRouted ? "unpinned" : "",
-        backup ? "backup" : "",
         isFood ? "food" : "",
         stop.approximate ? "approximate" : "",
       ]
         .filter(Boolean)
         .join(" ");
-      dot.title = backup
-        ? `${stop.name} (Backup)`
-        : isRouted
-          ? `Stop ${pinNumber}: ${stop.name}`
-          : stop.name;
+      dot.title = isRouted ? `Stop ${pinNumber}: ${stop.name}` : stop.name;
       dot.setAttribute("aria-label", `Open details for ${stop.name}`);
       dot.addEventListener("click", () => openDetailSheet(stop.id, { focusSheet: false }));
       spine.appendChild(dot);
@@ -3228,6 +3224,89 @@ function renderTrip(tripId: string): void {
       row.append(leftSlot, spine, rightSlot);
       stopListEl.appendChild(row);
     });
+
+    if (backupStops.length > 0) {
+      const backupsSection = document.createElement("section");
+      backupsSection.className = "day-backups-section";
+
+      const head = document.createElement("div");
+      head.className = "day-backups-header";
+      const label = document.createElement("span");
+      label.textContent = "Backups";
+      const count = document.createElement("span");
+      count.className = "ideas-col-count";
+      count.textContent = String(backupStops.length);
+      head.append(label, count);
+
+      const grid = document.createElement("div");
+      grid.className = "day-backups-grid";
+
+      for (const stop of backupStops) {
+        const isRouted = stop.lat !== null && stop.lng !== null;
+        const card = document.createElement("div");
+        card.className = [
+          "backup-card",
+          stop.id === selectedStopId ? "selected" : "",
+          stop.id === highlightedStopId ? "remote-highlight" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        card.dataset.stopId = stop.id;
+        card.setAttribute("role", "button");
+        card.setAttribute("tabindex", "0");
+        card.setAttribute("aria-label", `${stop.name} (Backup)`);
+
+        const body = document.createElement("div");
+        body.className = "backup-card-body";
+        const titleEl = document.createElement("div");
+        titleEl.className = "backup-card-title";
+        titleEl.textContent = stop.name;
+        body.appendChild(titleEl);
+
+        const combinedNote = [stop.description.trim(), stop.note.trim()].filter(Boolean).join(" ");
+        if (combinedNote) {
+          const noteEl = document.createElement("div");
+          noteEl.className = "backup-card-note";
+          noteEl.textContent = combinedNote;
+          body.appendChild(noteEl);
+        }
+
+        card.appendChild(body);
+
+        const cacheKey = `${stop.name.toLowerCase()}|${stop.lat ?? ""}|${stop.lng ?? ""}`;
+        const cachedPhotos = photoCache.get(cacheKey);
+        const thumbUrl = stop.previewImage ?? cachedPhotos?.[0]?.url;
+        if (thumbUrl) {
+          const thumb = document.createElement("img");
+          thumb.src = thumbUrl;
+          thumb.alt = "";
+          thumb.loading = "lazy";
+          thumb.className = "timeline-thumb";
+          card.appendChild(thumb);
+        } else if (isRouted) {
+          thumbTargets.push({ stop, container: card });
+        }
+
+        card.addEventListener("pointerenter", () => {
+          if (isRouted) mapApi?.setHoveredStop(stop.id);
+        });
+        card.addEventListener("pointerleave", () => {
+          if (isRouted) mapApi?.setHoveredStop(null);
+        });
+        card.addEventListener("click", () => openDetailSheet(stop.id, { focusSheet: false }));
+        card.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openDetailSheet(stop.id, { focusSheet: true });
+          }
+        });
+
+        grid.appendChild(card);
+      }
+
+      backupsSection.append(head, grid);
+      stopListEl.appendChild(backupsSection);
+    }
 
     if (dayLinks.length > 0) {
       stopListEl.appendChild(renderLinksSection(dayLinks));
